@@ -33,15 +33,10 @@ CHIP_ERROR TimeSynchronizationFeature::RegisterFeatureClusters(EndpointId endpoi
         return CHIP_NO_ERROR;
     }
 
-    BitFlags<TimeSynchronization::Feature> features;
-    features.Set(TimeSynchronization::Feature::kTimeZone);
-    features.Set(TimeSynchronization::Feature::kNTPClient);
-#if TIME_SYNC_ENABLE_TSC_FEATURE
-    features.Set(TimeSynchronization::Feature::kTimeSyncClient);
-#endif // TIME_SYNC_ENABLE_TSC_FEATURE
-
-    TimeSynchronizationCluster::OptionalAttributeSet optionalAttributes;
-    optionalAttributes.Set<TimeSynchronization::Attributes::TimeSource::Id>();
+    BitFlags<TimeSynchronization::Feature> features = mContext.features;
+#if !TIME_SYNC_ENABLE_TSC_FEATURE
+    features.Clear(TimeSynchronization::Feature::kTimeSyncClient);
+#endif // !TIME_SYNC_ENABLE_TSC_FEATURE
 
     TimeSynchronizationCluster::StartupConfiguration startupConfig{
         .delegate = mContext.delegate != nullptr ? mContext.delegate : &mDefaultDelegate,
@@ -54,7 +49,7 @@ CHIP_ERROR TimeSynchronizationFeature::RegisterFeatureClusters(EndpointId endpoi
         .interactionModelEngine = mContext.interactionModelEngine,
     };
 
-    mTimeSyncCluster.Create(endpointId, features, optionalAttributes, startupConfig, clusterContext);
+    mTimeSyncCluster.Create(endpointId, features, mContext.optionalAttributes, startupConfig, clusterContext);
     return provider.AddCluster(mTimeSyncCluster.Registration());
 }
 

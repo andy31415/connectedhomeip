@@ -31,8 +31,6 @@ namespace {
 constexpr ClusterId kMandatoryClientClusters[] = { WebRTCTransportRequestor::Id };
 } // namespace
 
-Camera::Camera(const Context & context) : Camera(context, Config{}) {}
-
 Camera::Camera(const Context & context, const Config & config) :
     SingleEndpoint(Span<const DataModel::DeviceTypeEntry>(&Device::Type::kCamera, 1)), mContext(context), mConfig(config)
 {}
@@ -40,6 +38,12 @@ Camera::Camera(const Context & context, const Config & config) :
 CHIP_ERROR Camera::Register(chip::EndpointId endpoint, CodeDrivenDataModelProvider & provider, EndpointComposition composition)
 {
     VerifyOrReturnError(mEndpointId == kInvalidEndpointId, CHIP_ERROR_INCORRECT_STATE);
+    VerifyOrReturnError(mConfig.features.HasAll(Feature::kVideo, Feature::kSnapshot), CHIP_ERROR_INVALID_ARGUMENT);
+    VerifyOrReturnError(mConfig.maxConcurrentEncoders > 0 && mConfig.maxEncodedPixelRate > 0 &&
+                            mConfig.videoSensorParams.sensorWidth > 0 && mConfig.videoSensorParams.sensorHeight > 0 &&
+                            !mConfig.snapshotCapabilities.empty() && !mConfig.supportedStreamUsages.empty() &&
+                            !mConfig.streamUsagePriorities.empty(),
+                        CHIP_ERROR_INVALID_ARGUMENT);
     DeviceRegistrationTransaction transaction(*this, provider);
 
     ReturnErrorOnFailure(RegisterDescriptor(endpoint, provider, composition));

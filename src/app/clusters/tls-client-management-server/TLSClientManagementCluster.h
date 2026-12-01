@@ -65,6 +65,11 @@ public:
 
     EndpointId GetEndpointId() const { return mPath.mEndpointId; }
 
+    DataModel::Provider * GetDataModelProvider() const
+    {
+        return DefaultServerCluster::mContext != nullptr ? &DefaultServerCluster::mContext->provider : nullptr;
+    }
+
     /**
      * @brief ServerClusterInterface methods.
      */
@@ -125,6 +130,9 @@ public:
     virtual ~TLSClientManagementDelegate() = default;
 
     virtual CHIP_ERROR Init(PersistentStorageDelegate & storage) = 0;
+
+    /// Releases storage references acquired in Init(). Called during cluster shutdown.
+    virtual void Finish() {}
 
     /**
      * @brief Executes callback for each TLSEndpointStruct matching (matterEndpoint, fabric). The endpoint passed to

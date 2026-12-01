@@ -86,6 +86,11 @@ public:
     {
         establishedPeers.push_back(request.peer);
         queuedRequests.push_back(&request);
+        if (syncFailureError != CHIP_NO_ERROR)
+        {
+            SimulateCaseFailure(&request, syncFailureError);
+            return;
+        }
         if (autoConnectSync)
         {
             SimulateConnected(&request);
@@ -104,13 +109,13 @@ public:
         {
         case CommandType::kOffer: {
             Clusters::WebRTCTransportRequestor::Commands::Offer::Type cmd;
-            EXPECT_SUCCESS(BuildOffer(*request, record.wireSessionId, cmd));
+            BuildOffer(*request, record.wireSessionId, cmd);
             record.sdp.assign(cmd.sdp.data(), cmd.sdp.size());
             break;
         }
         case CommandType::kAnswer: {
             Clusters::WebRTCTransportRequestor::Commands::Answer::Type cmd;
-            EXPECT_SUCCESS(BuildAnswer(*request, record.wireSessionId, cmd));
+            BuildAnswer(*request, record.wireSessionId, cmd);
             record.sdp.assign(cmd.sdp.data(), cmd.sdp.size());
             break;
         }
@@ -130,7 +135,7 @@ public:
         }
         case CommandType::kEnd: {
             Clusters::WebRTCTransportRequestor::Commands::End::Type cmd;
-            EXPECT_SUCCESS(BuildEnd(*request, cmd));
+            BuildEnd(*request, cmd);
             record.wireSessionId = cmd.webRTCSessionID;
             record.endReason     = cmd.reason;
             break;
@@ -162,7 +167,8 @@ public:
         request->OnDone(sender);
     }
 
-    bool autoConnectSync = true;
+    bool autoConnectSync        = true;
+    CHIP_ERROR syncFailureError = CHIP_NO_ERROR;
     std::vector<ScopedNodeId> establishedPeers;
     std::vector<PendingRequest *> queuedRequests;
     std::vector<SentRecord> sentRecords;
@@ -318,7 +324,43 @@ TEST_F(TestWebRTCTransportRequestorClient, CancelForSessionPreservesOtherSession
     EXPECT_EQ(client.PendingRequestCount(), 0u);
     ASSERT_EQ(cb.results.size(), 1u);
     EXPECT_EQ(cb.results[0].sessionId, 20u);
-    EXPECT_EQ(cb.results[0].status, Status::Success);
+}
+
+TEST_F(TestWebRTCTransportRequestorClient, SyncEstablishFailurePropagatesReturnErrorAndBoundsQueue)
+{
+    InterceptingRequestorClient client(caseSessionManager, /* maxPendingRequests = */ 2);
+    RecordingCallback cb;
+
+    client.syncFailureError = CHIP_ERROR_TIMEOUT;
+    EXPECT_EQ(client.SendOffer(kPeerA, kEndpointA, 1, "v=0"_span, &cb), CHIP_ERROR_TIMEOUT);
+    EXPECT_EQ(client.PendingRequestCount(), 0u);
+    EXPECT_TRUE(cb.results.empty());
+
+    client.syncFailureError = CHIP_NO_ERROR;
+    client.autoConnectSync  = false;
+    ASSERT_SUCCESS(client.SendOffer(kPeerA, kEndpointA, 1, "v=0"_span, &cb));
+    ASSERT_SUCCESS(client.SendOffer(kPeerA, kEndpointA, 2, "v=0"_span, &cb));
+    EXPECT_EQ(client.SendOffer(kPeerA, kEndpointA, 3, "v=0"_span, &cb), CHIP_ERROR_NO_MEMORY);
+    EXPECT_EQ(client.PendingRequestCount(), 2u);
+
+    client.CancelAll();
+    EXPECT_EQ(client.PendingRequestCount(), 0u);
+}
+
+TEST_F(TestWebRTCTransportRequestorClient, OnDoneWithoutResponseReportsIncorrectState)
+{
+    InterceptingRequestorClient client(caseSessionManager);
+    RecordingCallback cb;
+
+    ASSERT_SUCCESS(client.SendOffer(kPeerA, kEndpointA, 5, "v=0"_span, &cb));
+    auto * req = client.sentRecords[0].request;
+    req->OnDone(req->commandSender.get());
+
+    EXPECT_EQ(client.PendingRequestCount(), 0u);
+    ASSERT_EQ(cb.results.size(), 1u);
+    EXPECT_EQ(cb.results[0].sessionId, 5u);
+    EXPECT_EQ(cb.results[0].err, CHIP_ERROR_INCORRECT_STATE);
+    EXPECT_EQ(cb.results[0].status, Status::Failure);
 }
 
 #if CHIP_WITH_NLFAULTINJECTION

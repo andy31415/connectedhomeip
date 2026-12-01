@@ -246,6 +246,23 @@ protected:
                            [clusterId](const auto & entry) { return entry.clusterId == clusterId; });
     }
 
+    bool HasDeviceType(EndpointId endpoint, DeviceTypeId deviceTypeId)
+    {
+        ReadOnlyBufferBuilder<DataModel::DeviceTypeEntry> builder;
+        EXPECT_SUCCESS(mProvider.DeviceTypes(endpoint, builder));
+        const auto types = builder.TakeBuffer();
+        return std::any_of(types.begin(), types.end(),
+                           [deviceTypeId](const auto & entry) { return entry.deviceTypeId == deviceTypeId; });
+    }
+
+    bool HasClientCluster(EndpointId endpoint, ClusterId clusterId)
+    {
+        ReadOnlyBufferBuilder<ClusterId> builder;
+        EXPECT_SUCCESS(mProvider.ClientClusters(endpoint, builder));
+        const auto clusters = builder.TakeBuffer();
+        return std::any_of(clusters.begin(), clusters.end(), [clusterId](ClusterId id) { return id == clusterId; });
+    }
+
     std::vector<DataModel::EndpointEntry> GetEndpoints()
     {
         ReadOnlyBufferBuilder<DataModel::EndpointEntry> builder;
@@ -291,9 +308,9 @@ TEST_F(TestRootNodeFeatures, RegistersAndReadsAllRootNodeFeatures)
                             },
                             TlsFeature::Context{
                                 .enabled        = true,
-                                .maxRootCerts   = 6,
-                                .maxClientCerts = 7,
-                                .maxEndpoints   = 8,
+                                .maxRootCerts   = 5,
+                                .maxClientCerts = 5,
+                                .maxEndpoints   = 5,
                             });
 
     ASSERT_SUCCESS(rootNode.Register(kRootEndpointId, mProvider));
@@ -303,6 +320,14 @@ TEST_F(TestRootNodeFeatures, RegistersAndReadsAllRootNodeFeatures)
     EXPECT_TRUE(HasServerCluster(kRootEndpointId, TimeSynchronization::Id));
     EXPECT_TRUE(HasServerCluster(kRootEndpointId, TlsCertificateManagement::Id));
     EXPECT_TRUE(HasServerCluster(kRootEndpointId, TlsClientManagement::Id));
+
+    EXPECT_TRUE(HasDeviceType(kRootEndpointId, Device::Type::kRootNode.deviceTypeId));
+    EXPECT_TRUE(HasDeviceType(kRootEndpointId, Device::Type::kPowerSource.deviceTypeId));
+#if TIME_SYNC_ENABLE_TSC_FEATURE
+    EXPECT_TRUE(HasClientCluster(kRootEndpointId, TimeSynchronization::Id));
+#else
+    EXPECT_FALSE(HasClientCluster(kRootEndpointId, TimeSynchronization::Id));
+#endif // TIME_SYNC_ENABLE_TSC_FEATURE
 
     ProviderAttributeReader reader(mProvider);
 
@@ -356,17 +381,17 @@ TEST_F(TestRootNodeFeatures, RegistersAndReadsAllRootNodeFeatures)
     uint8_t maxRootCerts = 0;
     ASSERT_SUCCESS(reader.Read(kRootEndpointId, TlsCertificateManagement::Id,
                                TlsCertificateManagement::Attributes::MaxRootCertificates::Id, maxRootCerts));
-    EXPECT_EQ(maxRootCerts, 6u);
+    EXPECT_EQ(maxRootCerts, 5u);
 
     uint8_t maxClientCerts = 0;
     ASSERT_SUCCESS(reader.Read(kRootEndpointId, TlsCertificateManagement::Id,
                                TlsCertificateManagement::Attributes::MaxClientCertificates::Id, maxClientCerts));
-    EXPECT_EQ(maxClientCerts, 7u);
+    EXPECT_EQ(maxClientCerts, 5u);
 
     uint8_t maxEndpoints = 0;
     ASSERT_SUCCESS(
         reader.Read(kRootEndpointId, TlsClientManagement::Id, TlsClientManagement::Attributes::MaxProvisioned::Id, maxEndpoints));
-    EXPECT_EQ(maxEndpoints, 8u);
+    EXPECT_EQ(maxEndpoints, 5u);
 
     rootNode.Unregister(mProvider);
     EXPECT_EQ(rootNode.GetEndpointId(), kInvalidEndpointId);
@@ -402,10 +427,66 @@ TEST_F(TestRootNodeFeatures, DisabledFeaturesAreNotRegistered)
     EXPECT_FALSE(HasServerCluster(kRootEndpointId, TimeSynchronization::Id));
     EXPECT_FALSE(HasServerCluster(kRootEndpointId, TlsCertificateManagement::Id));
     EXPECT_FALSE(HasServerCluster(kRootEndpointId, TlsClientManagement::Id));
+    EXPECT_TRUE(HasDeviceType(kRootEndpointId, Device::Type::kRootNode.deviceTypeId));
+    EXPECT_FALSE(HasDeviceType(kRootEndpointId, Device::Type::kPowerSource.deviceTypeId));
+    EXPECT_FALSE(HasClientCluster(kRootEndpointId, TimeSynchronization::Id));
 
     rootNode.Unregister(mProvider);
     EXPECT_TRUE(GetEndpoints().empty());
     EXPECT_SUCCESS(mProvider.Shutdown());
+}
+
+TEST_F(TestRootNodeFeatures, TimeSynchronizationTzOnlyOmitsClientCluster)
+{
+    RootNodeWith<TimeSynchronizationFeature> rootNode(
+        MakeRootNodeContext(),
+        TimeSynchronizationFeature::Context{
+            .enabled                = true,
+            .caseSessionManager     = mCASESessionManager,
+            .interactionModelEngine = mTestContext.GetInteractionModelEngine(),
+            .features               = BitFlags<TimeSynchronization::Feature>(TimeSynchronization::Feature::kTimeZone),
+        });
+
+    ASSERT_SUCCESS(rootNode.Register(kRootEndpointId, mProvider));
+    ASSERT_SUCCESS(mProvider.Startup(mTestContext.ImContext()));
+
+    EXPECT_TRUE(HasServerCluster(kRootEndpointId, TimeSynchronization::Id));
+    EXPECT_FALSE(HasClientCluster(kRootEndpointId, TimeSynchronization::Id));
+
+    ProviderAttributeReader reader(mProvider);
+    uint32_t tsFeatureMap = 0;
+    ASSERT_SUCCESS(
+        reader.Read(kRootEndpointId, TimeSynchronization::Id, TimeSynchronization::Attributes::FeatureMap::Id, tsFeatureMap));
+    EXPECT_EQ(tsFeatureMap, to_underlying(TimeSynchronization::Feature::kTimeZone));
+
+    rootNode.Unregister(mProvider);
+    EXPECT_SUCCESS(mProvider.Shutdown());
+}
+
+TEST_F(TestRootNodeFeatures, TlsFeatureRejectsOutOfRangeBounds)
+{
+    const std::array<TlsFeature::Context, 4> invalidContexts = {
+        TlsFeature::Context{ .enabled = true, .maxRootCerts = 4, .maxClientCerts = 5, .maxEndpoints = 5 },
+        TlsFeature::Context{ .enabled        = true,
+                             .maxRootCerts   = static_cast<uint8_t>(Tls::kMaxRootCertificatesPerFabric + 1),
+                             .maxClientCerts = 5,
+                             .maxEndpoints   = 5 },
+        TlsFeature::Context{ .enabled        = true,
+                             .maxRootCerts   = 5,
+                             .maxClientCerts = static_cast<uint8_t>(Tls::kMaxClientCertificatesPerFabric + 1),
+                             .maxEndpoints   = 5 },
+        TlsFeature::Context{ .enabled        = true,
+                             .maxRootCerts   = 5,
+                             .maxClientCerts = 5,
+                             .maxEndpoints   = static_cast<uint8_t>(kMaxProvisionedTlsEndpoints + 1) },
+    };
+
+    for (const auto & ctx : invalidContexts)
+    {
+        RootNodeWith<TlsFeature> rootNode(MakeRootNodeContext(), ctx);
+        EXPECT_EQ(rootNode.Register(kRootEndpointId, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
+        EXPECT_TRUE(GetEndpoints().empty());
+    }
 }
 
 TEST_F(TestRootNodeFeatures, TimeSynchronizationUsesDefaultDelegateWhenNull)

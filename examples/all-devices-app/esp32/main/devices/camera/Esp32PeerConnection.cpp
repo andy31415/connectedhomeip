@@ -35,10 +35,11 @@ namespace {
 constexpr uint32_t kPeerLoopStackSize   = 16384;
 constexpr UBaseType_t kPeerLoopTaskPrio = 3;
 constexpr BaseType_t kPeerLoopTaskCore  = 0;
-constexpr uint16_t kAgentRecvTimeoutMs  = 20;
-constexpr uint32_t kPeerLoopDelayMs     = 20;
+constexpr uint16_t kAgentRecvTimeoutMs  = 5;
 constexpr uint32_t kRtpSendPoolBytes    = 128 * 1024;
 constexpr uint32_t kRtpSendQueueNum     = 128;
+constexpr size_t kMaxPendingCandidates  = 64;
+constexpr size_t kMaxQueuedVideoFrames  = 3;
 
 struct PendingPeerEvent
 {
@@ -87,7 +88,7 @@ bool IsRejectedMediaLine(const std::string & mLine)
     {
         return false;
     }
-    size_t sp2 = mLine.find(' ', sp1 + 1);
+    size_t sp2       = mLine.find(' ', sp1 + 1);
     std::string port = (sp2 == std::string::npos) ? mLine.substr(sp1 + 1) : mLine.substr(sp1 + 1, sp2 - (sp1 + 1));
     return port == "0";
 }
@@ -210,8 +211,13 @@ void DispatchPendingEvent(PendingPeerEvent * evt)
 
     if (owned->msgType == ESP_PEER_MSG_TYPE_SDP)
     {
-        const webrtc::SdpType sdpType =
+        webrtc::SdpType sdpType =
             (state->role == ESP_PEER_ROLE_CONTROLLING) ? webrtc::SdpType::kOffer : webrtc::SdpType::kAnswer;
+        if (!state->expectedSdpTypes.empty())
+        {
+            sdpType = state->expectedSdpTypes.front();
+            state->expectedSdpTypes.pop_front();
+        }
         if (sdpType == webrtc::SdpType::kAnswer)
         {
             SanitizeLocalAnswerSdp(owned->payload);
@@ -219,10 +225,12 @@ void DispatchPendingEvent(PendingPeerEvent * evt)
         ChipLogProgress(Camera, "Esp32PeerConnection: generated local %s (%u bytes)",
                         (sdpType == webrtc::SdpType::kOffer) ? "offer" : "answer",
                         static_cast<unsigned>(owned->payload.size()));
+#if CHIP_DETAIL_LOGGING
         for (const auto & line : SplitSdpLines(owned->payload))
         {
-            ChipLogProgress(Camera, "SDP: %s", line.c_str());
+            ChipLogDetail(Camera, "SDP: %s", line.c_str());
         }
+#endif // CHIP_DETAIL_LOGGING
         state->events.OnLocalDescription(sdpType, CharSpan(owned->payload.data(), owned->payload.size()));
     }
     else if (owned->msgType == ESP_PEER_MSG_TYPE_CANDIDATE)
@@ -248,6 +256,23 @@ void SchedulePendingEvent(PendingPeerEvent * evt)
     }
 }
 
+void ScheduleStateFailure(const std::shared_ptr<Esp32PeerConnection::CallbackState> & state)
+{
+    if (state == nullptr || state->closed.load(std::memory_order_acquire))
+    {
+        return;
+    }
+    auto * evt = new (std::nothrow) PendingPeerEvent();
+    if (evt == nullptr)
+    {
+        return;
+    }
+    evt->state     = state;
+    evt->kind      = PendingPeerEvent::Kind::kState;
+    evt->peerState = ESP_PEER_STATE_CONNECT_FAILED;
+    SchedulePendingEvent(evt);
+}
+
 std::string NormalizeRemoteCandidate(CharSpan raw)
 {
     std::string candidate(raw.data(), raw.size());
@@ -267,7 +292,7 @@ std::string NormalizeRemoteCandidate(CharSpan raw)
 
 Esp32PeerConnection::Esp32PeerConnection(const webrtc::PeerConnectionFactory::SessionConfig & config,
                                          webrtc::PeerConnection::Events & events, Esp32MediaControl & mediaControl) :
-    mMediaControl(mediaControl), mState(std::make_shared<CallbackState>(events)), mSessionId(config.sessionId),
+    mMediaControl(mediaControl), mState(std::make_shared<CallbackState>(events, mediaControl)), mSessionId(config.sessionId),
     mIceTransportPolicy(config.iceTransportPolicy.value_or(webrtc::IceTransportPolicy::kAll)),
     mSendVideo(!config.videoStreamIds.empty())
 {
@@ -307,7 +332,7 @@ Esp32PeerConnection::~Esp32PeerConnection()
     Close();
 }
 
-CHIP_ERROR Esp32PeerConnection::OpenPeerLocked(esp_peer_role_t role)
+CHIP_ERROR Esp32PeerConnection::OpenPeer(esp_peer_role_t role)
 {
     if (mPeer != nullptr)
     {
@@ -334,10 +359,11 @@ CHIP_ERROR Esp32PeerConnection::OpenPeerLocked(esp_peer_role_t role)
     peerCfg.video_dir        = mSendVideo ? ESP_PEER_MEDIA_DIR_SEND_ONLY : ESP_PEER_MEDIA_DIR_NONE;
     if (mSendVideo)
     {
+        const uint16_t activeFps  = mMediaControl.GetActiveVideoFps();
         peerCfg.video_info.codec  = ESP_PEER_VIDEO_CODEC_H264;
         peerCfg.video_info.width  = Esp32MediaControl::kVideoWidth;
         peerCfg.video_info.height = Esp32MediaControl::kVideoHeight;
-        peerCfg.video_info.fps    = Esp32MediaControl::kTargetFps;
+        peerCfg.video_info.fps    = activeFps > 0 ? activeFps : Esp32MediaControl::kTargetFps;
     }
     peerCfg.no_auto_reconnect = true;
     peerCfg.extra_cfg         = &defaultCfg;
@@ -357,7 +383,7 @@ CHIP_ERROR Esp32PeerConnection::OpenPeerLocked(esp_peer_role_t role)
         return CHIP_ERROR_INTERNAL;
     }
 
-    auto cleanupLoopResources = [&]() {
+    auto cleanupOpenResources = [&]() {
         if (mLoopDoneSem != nullptr)
         {
             vSemaphoreDelete(mLoopDoneSem);
@@ -380,13 +406,23 @@ CHIP_ERROR Esp32PeerConnection::OpenPeerLocked(esp_peer_role_t role)
         }
     };
 
+    // esp_peer only runs peer_prepare() in peer_main_loop after esp_peer_new_connection() enters NEW_CONNECTION.
+    // Call it before spawning the loop task so failures propagate synchronously and clean up mPeer.
+    int newConnErr = esp_peer_new_connection(mPeer);
+    if (newConnErr != ESP_PEER_ERR_NONE)
+    {
+        ChipLogError(Camera, "Esp32PeerConnection[%u]: esp_peer_new_connection failed: %d", mSessionId, newConnErr);
+        cleanupOpenResources();
+        return CHIP_ERROR_INTERNAL;
+    }
+
     mLoopDoneSem   = xSemaphoreCreateBinary();
     mLoopTaskStack = static_cast<StackType_t *>(heap_caps_malloc(kPeerLoopStackSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     mLoopTaskTcb   = static_cast<StaticTask_t *>(heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     if (mLoopDoneSem == nullptr || mLoopTaskStack == nullptr || mLoopTaskTcb == nullptr)
     {
         ChipLogError(Camera, "Esp32PeerConnection[%u]: Failed to allocate peer loop task memory", mSessionId);
-        cleanupLoopResources();
+        cleanupOpenResources();
         return CHIP_ERROR_NO_MEMORY;
     }
 
@@ -396,54 +432,98 @@ CHIP_ERROR Esp32PeerConnection::OpenPeerLocked(esp_peer_role_t role)
     if (mLoopTaskHandle == nullptr)
     {
         mLoopRunning.store(false, std::memory_order_release);
-        cleanupLoopResources();
+        cleanupOpenResources();
         return CHIP_ERROR_NO_MEMORY;
     }
 
     return CHIP_NO_ERROR;
 }
 
-void Esp32PeerConnection::FlushPendingCandidatesLocked()
+void Esp32PeerConnection::EnqueueSignalingOp(SignalingOp op)
 {
-    VerifyOrReturn(mPeer != nullptr);
+    std::lock_guard<std::mutex> lock(mSignalingQueueMutex);
+    mSignalingQueue.push_back(std::move(op));
+}
+
+void Esp32PeerConnection::FlushPendingCandidatesToQueue()
+{
+    if (mPendingCandidates.empty())
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(mSignalingQueueMutex);
     for (auto & candidate : mPendingCandidates)
     {
-        if (candidate.empty())
+        if (!candidate.empty())
         {
-            continue;
-        }
-        esp_peer_msg_t msg = {};
-        msg.type           = ESP_PEER_MSG_TYPE_CANDIDATE;
-        msg.data           = reinterpret_cast<uint8_t *>(candidate.data());
-        msg.size           = static_cast<int>(candidate.size());
-        int err            = esp_peer_send_msg(mPeer, &msg);
-        if (err != ESP_PEER_ERR_NONE)
-        {
-            ChipLogError(Camera, "Esp32PeerConnection[%u]: Failed sending queued ICE candidate: %d", mSessionId, err);
+            mSignalingQueue.push_back(SignalingOp{ SignalingOp::Kind::kCandidate, std::move(candidate) });
         }
     }
     mPendingCandidates.clear();
+}
+
+void Esp32PeerConnection::ClearQueues()
+{
+    {
+        std::lock_guard<std::mutex> lock(mSignalingQueueMutex);
+        mSignalingQueue.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(mVideoQueueMutex);
+        mVideoQueue.clear();
+    }
+    mPendingCandidates.clear();
+    mPendingRemoteOfferSdp.clear();
 }
 
 CHIP_ERROR Esp32PeerConnection::CreateOffer()
 {
     VerifyOrReturnError(!mState->closed.load(std::memory_order_acquire), CHIP_ERROR_INCORRECT_STATE);
 
-    std::lock_guard<std::mutex> lock(mPeerMutex);
-    CHIP_ERROR err = OpenPeerLocked(ESP_PEER_ROLE_CONTROLLING);
-    if (err != CHIP_NO_ERROR)
+    mState->expectedSdpTypes.push_back(webrtc::SdpType::kOffer);
+    if (mPeer == nullptr)
     {
-        return err;
+        FlushPendingCandidatesToQueue();
+        CHIP_ERROR err = OpenPeer(ESP_PEER_ROLE_CONTROLLING);
+        if (err != CHIP_NO_ERROR)
+        {
+            mState->expectedSdpTypes.pop_back();
+            ClearQueues();
+            return err;
+        }
+        return CHIP_NO_ERROR;
     }
 
-    int peerErr = esp_peer_new_connection(mPeer);
-    if (peerErr != ESP_PEER_ERR_NONE)
+    EnqueueSignalingOp(SignalingOp{ SignalingOp::Kind::kNewConnection, {} });
+    FlushPendingCandidatesToQueue();
+    return CHIP_NO_ERROR;
+}
+
+CHIP_ERROR Esp32PeerConnection::CreateAnswer()
+{
+    VerifyOrReturnError(!mState->closed.load(std::memory_order_acquire), CHIP_ERROR_INCORRECT_STATE);
+    VerifyOrReturnError(!mPendingRemoteOfferSdp.empty(), CHIP_ERROR_INCORRECT_STATE);
+
+    std::string remoteOffer = std::move(mPendingRemoteOfferSdp);
+    mPendingRemoteOfferSdp.clear();
+
+    mState->expectedSdpTypes.push_back(webrtc::SdpType::kAnswer);
+    // Queue the remote offer before starting the loop task so RunPeerLoop() feeds it into
+    // esp_peer_send_msg() ahead of the first esp_peer_main_loop() tick.
+    EnqueueSignalingOp(SignalingOp{ SignalingOp::Kind::kSdp, std::move(remoteOffer) });
+    FlushPendingCandidatesToQueue();
+
+    if (mPeer == nullptr)
     {
-        ChipLogError(Camera, "Esp32PeerConnection[%u]: esp_peer_new_connection failed: %d", mSessionId, peerErr);
-        return CHIP_ERROR_INTERNAL;
+        CHIP_ERROR err = OpenPeer(ESP_PEER_ROLE_CONTROLLED);
+        if (err != CHIP_NO_ERROR)
+        {
+            mState->expectedSdpTypes.pop_back();
+            ClearQueues();
+            return err;
+        }
     }
 
-    FlushPendingCandidatesLocked();
     return CHIP_NO_ERROR;
 }
 
@@ -451,35 +531,17 @@ CHIP_ERROR Esp32PeerConnection::SetRemoteDescription(webrtc::SdpType type, CharS
 {
     VerifyOrReturnError(!mState->closed.load(std::memory_order_acquire), CHIP_ERROR_INCORRECT_STATE);
     VerifyOrReturnError(type == webrtc::SdpType::kOffer || type == webrtc::SdpType::kAnswer, CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE);
+    VerifyOrReturnError(!sdp.empty(), CHIP_ERROR_INVALID_ARGUMENT);
 
-    std::string sdpStr(sdp.data(), sdp.size());
-    std::lock_guard<std::mutex> lock(mPeerMutex);
-
-    if (mPeer == nullptr)
+    if (type == webrtc::SdpType::kOffer)
     {
-        VerifyOrReturnError(type == webrtc::SdpType::kOffer, CHIP_ERROR_INCORRECT_STATE);
-        ReturnErrorOnFailure(OpenPeerLocked(ESP_PEER_ROLE_CONTROLLED));
-        // esp_peer only runs peer_prepare() in peer_main_loop after esp_peer_new_connection() enters NEW_CONNECTION.
-        int newConnErr = esp_peer_new_connection(mPeer);
-        if (newConnErr != ESP_PEER_ERR_NONE)
-        {
-            ChipLogError(Camera, "Esp32PeerConnection[%u]: esp_peer_new_connection failed: %d", mSessionId, newConnErr);
-            return CHIP_ERROR_INTERNAL;
-        }
+        mPendingRemoteOfferSdp.assign(sdp.data(), sdp.size());
+        return CHIP_NO_ERROR;
     }
 
-    esp_peer_msg_t msg = {};
-    msg.type           = ESP_PEER_MSG_TYPE_SDP;
-    msg.data           = reinterpret_cast<uint8_t *>(sdpStr.data());
-    msg.size           = static_cast<int>(sdpStr.size() + 1); // include NUL terminator as expected by esp_peer SDP parser
-    int peerErr        = esp_peer_send_msg(mPeer, &msg);
-    if (peerErr != ESP_PEER_ERR_NONE)
-    {
-        ChipLogError(Camera, "Esp32PeerConnection[%u]: esp_peer_send_msg(SDP) failed: %d", mSessionId, peerErr);
-        return CHIP_ERROR_INTERNAL;
-    }
-
-    FlushPendingCandidatesLocked();
+    VerifyOrReturnError(mPeer != nullptr, CHIP_ERROR_INCORRECT_STATE);
+    EnqueueSignalingOp(SignalingOp{ SignalingOp::Kind::kSdp, std::string(sdp.data(), sdp.size()) });
+    FlushPendingCandidatesToQueue();
     return CHIP_NO_ERROR;
 }
 
@@ -493,23 +555,16 @@ CHIP_ERROR Esp32PeerConnection::AddRemoteCandidate(const webrtc::IceCandidate & 
         return CHIP_NO_ERROR;
     }
 
-    std::lock_guard<std::mutex> lock(mPeerMutex);
-    if (mPeer == nullptr)
+    if (mPeer == nullptr || !mPendingRemoteOfferSdp.empty())
     {
-        mPendingCandidates.push_back(std::move(normalized));
+        if (mPendingCandidates.size() < kMaxPendingCandidates)
+        {
+            mPendingCandidates.push_back(std::move(normalized));
+        }
         return CHIP_NO_ERROR;
     }
 
-    esp_peer_msg_t msg = {};
-    msg.type           = ESP_PEER_MSG_TYPE_CANDIDATE;
-    msg.data           = reinterpret_cast<uint8_t *>(normalized.data());
-    msg.size           = static_cast<int>(normalized.size());
-    int peerErr        = esp_peer_send_msg(mPeer, &msg);
-    if (peerErr != ESP_PEER_ERR_NONE)
-    {
-        ChipLogError(Camera, "Esp32PeerConnection[%u]: esp_peer_send_msg(CANDIDATE) failed: %d", mSessionId, peerErr);
-        return CHIP_ERROR_INTERNAL;
-    }
+    EnqueueSignalingOp(SignalingOp{ SignalingOp::Kind::kCandidate, std::move(normalized) });
     return CHIP_NO_ERROR;
 }
 
@@ -521,19 +576,10 @@ void Esp32PeerConnection::Close()
     }
 
     mPeerConnected.store(false, std::memory_order_release);
-    // Remove video sink BEFORE stopping the peer so DispatchVideoFrame cannot call into a closing peer.
+    // Remove video sink BEFORE stopping the peer so DispatchVideoFrame cannot enqueue into a closing peer.
     mMediaControl.RemoveVideoSink(this);
 
-    esp_peer_handle_t peerToClose = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(mPeerMutex);
-        peerToClose = mPeer;
-        if (peerToClose != nullptr)
-        {
-            esp_peer_disconnect(peerToClose);
-        }
-        mLoopRunning.store(false, std::memory_order_release);
-    }
+    mLoopRunning.store(false, std::memory_order_release);
 
     if (mLoopTaskHandle != nullptr)
     {
@@ -541,13 +587,23 @@ void Esp32PeerConnection::Close()
         {
             xSemaphoreTake(mLoopDoneSem, portMAX_DELAY);
         }
+        // Wait until the loop task suspends itself and finishes switching off its static stack
+        // before deleting it and freeing its stack/TCB memory.
+        while (eTaskGetState(mLoopTaskHandle) != eSuspended)
+        {
+            vTaskDelay(1);
+        }
+        vTaskDelay(1);
+        vTaskDelete(mLoopTaskHandle);
         mLoopTaskHandle = nullptr;
     }
 
-    if (peerToClose != nullptr)
+    mState->self = nullptr;
+    mState->expectedSdpTypes.clear();
+
+    if (mPeer != nullptr)
     {
-        std::lock_guard<std::mutex> lock(mPeerMutex);
-        esp_peer_close(peerToClose);
+        esp_peer_close(mPeer);
         mPeer = nullptr;
     }
 
@@ -566,9 +622,11 @@ void Esp32PeerConnection::Close()
         heap_caps_free(mLoopTaskTcb);
         mLoopTaskTcb = nullptr;
     }
+
+    ClearQueues();
 }
 
-void Esp32PeerConnection::OnVideoFrame(uint32_t ptsMs, const uint8_t * data, size_t size, bool /*isKeyframe*/)
+void Esp32PeerConnection::OnVideoFrame(uint32_t ptsMs, const uint8_t * data, size_t size, bool isKeyframe)
 {
     if (mState->closed.load(std::memory_order_acquire) || !mPeerConnected.load(std::memory_order_acquire) || data == nullptr ||
         size == 0)
@@ -576,21 +634,23 @@ void Esp32PeerConnection::OnVideoFrame(uint32_t ptsMs, const uint8_t * data, siz
         return;
     }
 
-    std::lock_guard<std::mutex> lock(mPeerMutex);
-    if (mPeer == nullptr)
+    QueuedVideoFrame frame;
+    frame.ptsMs      = ptsMs;
+    frame.isKeyframe = isKeyframe;
+    frame.data.assign(data, data + size);
+
+    std::lock_guard<std::mutex> lock(mVideoQueueMutex);
+    if (isKeyframe)
     {
+        // Drop stale frames so a fresh IDR reaches the peer with minimal latency.
+        mVideoQueue.clear();
+    }
+    else if (mVideoQueue.size() >= kMaxQueuedVideoFrames)
+    {
+        ChipLogDetail(Camera, "Esp32PeerConnection[%u]: Video send queue full, dropping non-IDR frame", mSessionId);
         return;
     }
-
-    esp_peer_video_frame_t frame = {};
-    frame.pts                    = ptsMs;
-    frame.data                   = const_cast<uint8_t *>(data);
-    frame.size                   = static_cast<int>(size);
-    int err                      = esp_peer_send_video(mPeer, &frame);
-    if (err != ESP_PEER_ERR_NONE && err != ESP_PEER_ERR_WOULD_BLOCK)
-    {
-        ChipLogDetail(Camera, "Esp32PeerConnection[%u]: esp_peer_send_video returned %d", mSessionId, err);
-    }
+    mVideoQueue.push_back(std::move(frame));
 }
 
 void Esp32PeerConnection::LoopTaskEntry(void * arg)
@@ -600,25 +660,106 @@ void Esp32PeerConnection::LoopTaskEntry(void * arg)
 
 void Esp32PeerConnection::RunPeerLoop()
 {
+    std::vector<SignalingOp> pendingSignaling;
+    std::deque<QueuedVideoFrame> pendingVideo;
+
     while (mLoopRunning.load(std::memory_order_acquire))
     {
+        pendingSignaling.clear();
         {
-            std::lock_guard<std::mutex> lock(mPeerMutex);
-            if (mPeer == nullptr || !mLoopRunning.load(std::memory_order_acquire))
+            std::lock_guard<std::mutex> lock(mSignalingQueueMutex);
+            pendingSignaling.swap(mSignalingQueue);
+        }
+
+        for (auto & op : pendingSignaling)
+        {
+            if (!mLoopRunning.load(std::memory_order_acquire))
             {
                 break;
             }
-            esp_peer_main_loop(mPeer);
+            if (op.kind == SignalingOp::Kind::kNewConnection)
+            {
+                int err = esp_peer_new_connection(mPeer);
+                if (err != ESP_PEER_ERR_NONE)
+                {
+                    ChipLogError(Camera, "Esp32PeerConnection[%u]: esp_peer_new_connection failed: %d", mSessionId, err);
+                    ScheduleStateFailure(mState);
+                }
+            }
+            else if (op.kind == SignalingOp::Kind::kSdp)
+            {
+                esp_peer_msg_t msg = {};
+                msg.type           = ESP_PEER_MSG_TYPE_SDP;
+                msg.data           = reinterpret_cast<uint8_t *>(op.payload.data());
+                msg.size           = static_cast<int>(op.payload.size() + 1); // NUL-terminated for esp_peer SDP parser
+                int err            = esp_peer_send_msg(mPeer, &msg);
+                if (err != ESP_PEER_ERR_NONE)
+                {
+                    ChipLogError(Camera, "Esp32PeerConnection[%u]: esp_peer_send_msg(SDP) failed: %d", mSessionId, err);
+                    ScheduleStateFailure(mState);
+                }
+            }
+            else if (op.kind == SignalingOp::Kind::kCandidate)
+            {
+                esp_peer_msg_t msg = {};
+                msg.type           = ESP_PEER_MSG_TYPE_CANDIDATE;
+                msg.data           = reinterpret_cast<uint8_t *>(op.payload.data());
+                msg.size           = static_cast<int>(op.payload.size());
+                int err            = esp_peer_send_msg(mPeer, &msg);
+                if (err != ESP_PEER_ERR_NONE)
+                {
+                    ChipLogError(Camera, "Esp32PeerConnection[%u]: esp_peer_send_msg(CANDIDATE) failed: %d", mSessionId, err);
+                }
+            }
         }
-        // Always sleep at least 1 RTOS tick (CONFIG_FREERTOS_HZ=100 makes <10ms round to 0 / taskYIELD).
-        vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(kPeerLoopDelayMs)));
+
+        pendingVideo.clear();
+        {
+            std::lock_guard<std::mutex> lock(mVideoQueueMutex);
+            pendingVideo.swap(mVideoQueue);
+        }
+
+        if (mPeerConnected.load(std::memory_order_acquire))
+        {
+            for (auto & queued : pendingVideo)
+            {
+                if (!mLoopRunning.load(std::memory_order_acquire) || !mPeerConnected.load(std::memory_order_acquire))
+                {
+                    break;
+                }
+                esp_peer_video_frame_t frame = {};
+                frame.pts                    = queued.ptsMs;
+                frame.data                   = queued.data.data();
+                frame.size                   = static_cast<int>(queued.data.size());
+                int err                      = esp_peer_send_video(mPeer, &frame);
+                if (err != ESP_PEER_ERR_NONE && err != ESP_PEER_ERR_WOULD_BLOCK)
+                {
+                    ChipLogDetail(Camera, "Esp32PeerConnection[%u]: esp_peer_send_video returned %d", mSessionId, err);
+                }
+            }
+        }
+
+        if (!mLoopRunning.load(std::memory_order_acquire))
+        {
+            break;
+        }
+
+        esp_peer_main_loop(mPeer);
+
+        // Sleep 1 RTOS tick so lower-priority tasks on Core 0 are not starved.
+        vTaskDelay(1);
+    }
+
+    if (mPeer != nullptr)
+    {
+        esp_peer_disconnect(mPeer);
     }
 
     if (mLoopDoneSem != nullptr)
     {
         xSemaphoreGive(mLoopDoneSem);
     }
-    vTaskDelete(nullptr);
+    vTaskSuspend(nullptr);
 }
 
 void Esp32PeerConnection::OnPeerConnectedOnMatterThread()
@@ -662,10 +803,7 @@ int Esp32PeerConnection::HandlePeerState(esp_peer_state_t state, void * ctx)
 
     if (state == ESP_PEER_STATE_VIDEO_PLI_RECEIVED)
     {
-        if (sharedState->self != nullptr)
-        {
-            sharedState->self->mMediaControl.RequestKeyframe();
-        }
+        sharedState->mediaControl.RequestKeyframe();
         return 0;
     }
 
@@ -728,8 +866,8 @@ int Esp32PeerConnection::HandlePeerMsg(esp_peer_msg_t * msg, void * ctx)
 
 Esp32PeerConnectionFactory::Esp32PeerConnectionFactory(Esp32MediaControl & mediaControl) : mMediaControl(mediaControl) {}
 
-std::unique_ptr<webrtc::PeerConnection> Esp32PeerConnectionFactory::Create(const SessionConfig & config,
-                                                                           webrtc::PeerConnection::Events & events)
+CHIP_ERROR Esp32PeerConnectionFactory::Create(const SessionConfig & config, webrtc::PeerConnection::Events & events,
+                                              std::unique_ptr<webrtc::PeerConnection> & outPeerConnection)
 {
     if (!mCertPreGenerated)
     {
@@ -744,7 +882,10 @@ std::unique_ptr<webrtc::PeerConnection> Esp32PeerConnectionFactory::Create(const
         }
     }
 
-    return std::make_unique<Esp32PeerConnection>(config, events, mMediaControl);
+    std::unique_ptr<Esp32PeerConnection> peer(new (std::nothrow) Esp32PeerConnection(config, events, mMediaControl));
+    VerifyOrReturnError(peer != nullptr, CHIP_ERROR_NO_MEMORY);
+    outPeerConnection = std::move(peer);
+    return CHIP_NO_ERROR;
 }
 
 } // namespace chip::app

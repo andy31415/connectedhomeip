@@ -37,5 +37,8 @@ source_set("logging") {
     "impl/LoggingSnapshotCamera.h",
   ]
 
-  public_deps = [ ":snapshot-camera" ]
+  public_deps = [
+    ":snapshot-camera",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:logging",
+  ]
 }

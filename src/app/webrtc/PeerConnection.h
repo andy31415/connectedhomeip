@@ -71,6 +71,13 @@ struct SFrameConfig
  * marshal underlying library callbacks onto the Matter thread before invoking Events, and must
  * guarantee that no Events callback fires after Close() returns.
  *
+ * Signaling contract:
+ * - Callers invoke CreateOffer() for locally initiated sessions, or SetRemoteDescription(kOffer, sdp)
+ *   followed by CreateAnswer() for remotely initiated sessions / re-offers.
+ * - Implementations should emit OnLocalDescription() and OnLocalCandidate() asynchronously on the
+ *   Matter thread.
+ * - Callers only call AddRemoteCandidate() after SetRemoteDescription() has succeeded.
+ *
  * Lifetime: SDP and candidate spans passed into methods or delivered via Events are only valid
  * for the duration of the call; callers and implementations must copy any data they retain.
  */
@@ -89,6 +96,7 @@ public:
 
     virtual ~PeerConnection()                                             = default;
     virtual CHIP_ERROR CreateOffer()                                      = 0;
+    virtual CHIP_ERROR CreateAnswer()                                     = 0;
     virtual CHIP_ERROR SetRemoteDescription(SdpType type, CharSpan sdp)   = 0;
     virtual CHIP_ERROR AddRemoteCandidate(const IceCandidate & candidate) = 0;
     virtual void Close()                                                  = 0;
@@ -107,8 +115,9 @@ public:
         Span<const uint16_t> audioStreamIds;
     };
 
-    virtual ~PeerConnectionFactory()                                                                              = default;
-    virtual std::unique_ptr<PeerConnection> Create(const SessionConfig & config, PeerConnection::Events & events) = 0;
+    virtual ~PeerConnectionFactory() = default;
+    virtual CHIP_ERROR Create(const SessionConfig & config, PeerConnection::Events & events,
+                              std::unique_ptr<PeerConnection> & outPeerConnection) = 0;
 };
 
 } // namespace webrtc

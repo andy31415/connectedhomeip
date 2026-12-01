@@ -73,9 +73,10 @@ public:
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD
         kThread = 0x04, // enable thread support
 #endif
-        kPowerSource = 0x08, // enable Power Source cluster on root node
-        kTimeSync    = 0x10, // enable Time Synchronization cluster on root node
-        kTls         = 0x20, // enable TLS Certificate & Client Management clusters on root node
+        kPowerSource    = 0x08, // enable Power Source cluster on root node
+        kTimeSync       = 0x10, // enable Time Synchronization cluster on root node (TZ)
+        kTls            = 0x20, // enable TLS Certificate & Client Management clusters on root node
+        kTimeSyncClient = 0x40, // enable NTP/TimeSync client features on Time Synchronization cluster
     };
 
     struct FeatureContext
@@ -138,10 +139,20 @@ private:
     static TimeSynchronizationFeature::Context MakeTimeSyncContext(BitFlags<EnabledFeatures> features,
                                                                    const FeatureContext & featureContext)
     {
+        BitFlags<Clusters::TimeSynchronization::Feature> tsFeatures;
+        if (features.Has(EnabledFeatures::kTimeSyncClient))
+        {
+            tsFeatures = TimeSynchronizationFeature::DefaultFeatures();
+        }
+        else
+        {
+            tsFeatures.Set(Clusters::TimeSynchronization::Feature::kTimeZone);
+        }
         return TimeSynchronizationFeature::Context{
-            .enabled                = features.Has(EnabledFeatures::kTimeSync),
+            .enabled                = features.Has(EnabledFeatures::kTimeSync) || features.Has(EnabledFeatures::kTimeSyncClient),
             .caseSessionManager     = featureContext.caseSessionManager,
             .interactionModelEngine = featureContext.interactionModelEngine,
+            .features               = tsFeatures,
         };
     }
 

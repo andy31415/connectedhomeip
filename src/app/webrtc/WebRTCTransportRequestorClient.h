@@ -44,11 +44,18 @@ namespace webrtc {
  * sessions with TransportPayloadCapability::kLargePayload.
  *
  * Each command owns its own CASE connection callbacks and CommandSender, supporting
- * concurrent sessions and pipelined Offer/Answer/ICECandidates/End commands.
+ * concurrent sessions and pipelined Offer/Answer/ICECandidates/End commands up to a
+ * bounded pending queue size.
+ *
+ * Callback contract: if Send* returns an error synchronously, Callback::OnCommandResult is
+ * not invoked; if Send* returns CHIP_NO_ERROR, OnCommandResult will be invoked once unless
+ * the request is cancelled via CancelForSession() / CancelAll() or client destruction.
  */
 class WebRTCTransportRequestorClient
 {
 public:
+    static constexpr size_t kDefaultMaxPendingRequests = 32;
+
     class Callback
     {
     public:
@@ -56,7 +63,8 @@ public:
         virtual void OnCommandResult(uint16_t sessionId, CHIP_ERROR err, Protocols::InteractionModel::Status status) = 0;
     };
 
-    explicit WebRTCTransportRequestorClient(CASESessionManager & caseSessionManager);
+    explicit WebRTCTransportRequestorClient(CASESessionManager & caseSessionManager,
+                                            size_t maxPendingRequests = kDefaultMaxPendingRequests);
     virtual ~WebRTCTransportRequestorClient();
 
     WebRTCTransportRequestorClient(const WebRTCTransportRequestorClient &)             = delete;
@@ -117,6 +125,7 @@ protected:
         chip::Callback::Callback<OnDeviceConnectionFailure> onConnectionFailure;
         Platform::UniquePtr<CommandSender> commandSender;
 
+        CHIP_ERROR * syncStartError                      = nullptr;
         CHIP_ERROR resultError                           = CHIP_NO_ERROR;
         Protocols::InteractionModel::Status resultStatus = Protocols::InteractionModel::Status::Success;
         bool hasResult                                   = false;
@@ -127,14 +136,14 @@ protected:
     virtual CHIP_ERROR SendCommand(PendingRequest & request, Messaging::ExchangeManager & exchangeMgr,
                                    const SessionHandle & sessionHandle);
 
-    CHIP_ERROR BuildOffer(const PendingRequest & request, uint16_t & outWireSessionId,
-                          Clusters::WebRTCTransportRequestor::Commands::Offer::Type & outCmd) const;
-    CHIP_ERROR BuildAnswer(const PendingRequest & request, uint16_t & outWireSessionId,
-                           Clusters::WebRTCTransportRequestor::Commands::Answer::Type & outCmd) const;
+    void BuildOffer(const PendingRequest & request, uint16_t & outWireSessionId,
+                    Clusters::WebRTCTransportRequestor::Commands::Offer::Type & outCmd) const;
+    void BuildAnswer(const PendingRequest & request, uint16_t & outWireSessionId,
+                     Clusters::WebRTCTransportRequestor::Commands::Answer::Type & outCmd) const;
     CHIP_ERROR BuildICECandidates(const PendingRequest & request, uint16_t & outWireSessionId,
                                   std::vector<Clusters::Globals::Structs::ICECandidateStruct::Type> & outCandidates,
                                   Clusters::WebRTCTransportRequestor::Commands::ICECandidates::Type & outCmd) const;
-    CHIP_ERROR BuildEnd(const PendingRequest & request, Clusters::WebRTCTransportRequestor::Commands::End::Type & outCmd) const;
+    void BuildEnd(const PendingRequest & request, Clusters::WebRTCTransportRequestor::Commands::End::Type & outCmd) const;
 
     CHIP_ERROR InvokeOnSession(PendingRequest & request, CommandId commandId, const DataModel::EncodableToTLV & payload,
                                Messaging::ExchangeManager & exchangeMgr, const SessionHandle & sessionHandle);
@@ -151,6 +160,7 @@ private:
     void CancelRequest(PendingRequest & request);
 
     CASESessionManager & mCASESessionManager;
+    size_t mMaxPendingRequests = kDefaultMaxPendingRequests;
     std::vector<std::unique_ptr<PendingRequest>> mPendingRequests;
 };
 

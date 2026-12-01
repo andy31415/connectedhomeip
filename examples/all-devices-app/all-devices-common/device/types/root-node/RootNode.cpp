@@ -147,7 +147,11 @@ CHIP_ERROR RootNode::RegisterRootClusters(EndpointId endpointId, CodeDrivenDataM
 void RootNode::Unregister(CodeDrivenDataModelProvider & provider)
 {
     UnregisterDescriptor(provider);
+    UnregisterRootClusters(provider);
+}
 
+void RootNode::UnregisterRootClusters(CodeDrivenDataModelProvider & provider)
+{
     // De-init in reverse order as init, in case there were data dependencies.
     if (mOperationalCredentialsCluster.IsConstructed())
     {

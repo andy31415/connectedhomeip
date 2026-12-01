@@ -303,25 +303,27 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
     };
 
 #if CONFIG_ALL_DEVICES_ENABLE_CAMERA
-    using CameraRootNode = RootNodeWith<WifiFeature, PowerSourceFeature, TimeSynchronizationFeature, TlsFeature>;
-    gRootNode = std::make_unique<CameraRootNode>(rootContext,
-                                                 WifiFeature::Context{
-                                                     .wifiDriver = sWiFiDriver,
-                                                 },
-                                                 PowerSourceFeature::Context{
-                                                     .enabled          = true,
-                                                     .description      = "USB-C Power"_span,
-                                                     .wiredCurrentType = Clusters::PowerSource::WiredCurrentTypeEnum::kDc,
-                                                     .order            = 0,
-                                                 },
-                                                 TimeSynchronizationFeature::Context{
-                                                     .enabled                = true,
-                                                     .caseSessionManager     = *Server::GetInstance().GetCASESessionManager(),
-                                                     .interactionModelEngine = *InteractionModelEngine::GetInstance(),
-                                                 },
-                                                 TlsFeature::Context{
-                                                     .enabled = true,
-                                                 });
+    const bool enableCameraRootFeatures = (gDeviceType == "camera" || gDeviceType == "*" || gDeviceType == "aggregator");
+    using CameraRootNode                = RootNodeWith<WifiFeature, PowerSourceFeature, TimeSynchronizationFeature, TlsFeature>;
+    gRootNode                           = std::make_unique<CameraRootNode>(
+        rootContext,
+        WifiFeature::Context{
+            .wifiDriver = sWiFiDriver,
+        },
+        PowerSourceFeature::Context{
+            .enabled          = enableCameraRootFeatures,
+            .description      = "USB-C Power"_span,
+            .wiredCurrentType = Clusters::PowerSource::WiredCurrentTypeEnum::kDc,
+            .order            = 0,
+        },
+        TimeSynchronizationFeature::Context{
+            .enabled                = enableCameraRootFeatures,
+            .caseSessionManager     = *Server::GetInstance().GetCASESessionManager(),
+            .interactionModelEngine = *InteractionModelEngine::GetInstance(),
+        },
+        TlsFeature::Context{
+            .enabled = enableCameraRootFeatures,
+        });
 #else
     gRootNode = std::make_unique<WifiRootNode>(rootContext,
                                                WifiFeature::Context{

@@ -25,8 +25,6 @@ using namespace chip::app::Clusters::CameraAvStreamManagement;
 namespace chip {
 namespace app {
 
-SnapshotCamera::SnapshotCamera(const Context & context) : SnapshotCamera(context, Config{}) {}
-
 SnapshotCamera::SnapshotCamera(const Context & context, const Config & config) :
     SingleEndpoint(Span<const DataModel::DeviceTypeEntry>(&Device::Type::kSnapshotCamera, 1)), mContext(context), mConfig(config)
 {}
@@ -36,6 +34,9 @@ CHIP_ERROR SnapshotCamera::Register(chip::EndpointId endpoint, CodeDrivenDataMod
 {
     VerifyOrReturnError(mEndpointId == kInvalidEndpointId, CHIP_ERROR_INCORRECT_STATE);
     VerifyOrReturnError(mConfig.features.Has(Feature::kSnapshot) && !mConfig.features.HasAny(Feature::kVideo, Feature::kAudio),
+                        CHIP_ERROR_INVALID_ARGUMENT);
+    VerifyOrReturnError(!mConfig.snapshotCapabilities.empty() && !mConfig.supportedStreamUsages.empty() &&
+                            !mConfig.streamUsagePriorities.empty(),
                         CHIP_ERROR_INVALID_ARGUMENT);
 
     DeviceRegistrationTransaction transaction(*this, provider);

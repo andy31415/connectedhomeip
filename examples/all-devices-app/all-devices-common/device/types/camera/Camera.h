@@ -72,7 +72,6 @@ public:
         Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster::DefaultAttributeValues defaultAttributeValues = {};
     };
 
-    explicit Camera(const Context & context);
     Camera(const Context & context, const Config & config);
     ~Camera() override = default;
 

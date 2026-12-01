@@ -55,7 +55,6 @@ public:
         Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster::DefaultAttributeValues defaultAttributeValues = {};
     };
 
-    explicit SnapshotCamera(const Context & context);
     SnapshotCamera(const Context & context, const Config & config);
     ~SnapshotCamera() override = default;
 

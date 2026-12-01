@@ -28,6 +28,7 @@
 #include <lib/core/CHIPError.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
@@ -68,6 +69,7 @@ public:
     void AddVideoSink(VideoFrameSink * sink);
     void RemoveVideoSink(VideoFrameSink * sink);
     void RequestKeyframe();
+    uint16_t GetActiveVideoFps() const { return mActiveVideoFps.load(std::memory_order_acquire); }
 
     // MediaControl interface (called on the Matter thread)
     CHIP_ERROR StartVideoStream(const Clusters::CameraAvStreamManagement::VideoStreamStruct & stream) override;
@@ -82,12 +84,19 @@ public:
     void OnAttributeChanged(AttributeId attributeId) override;
 
 private:
+    struct ActiveSnapshotStream
+    {
+        uint16_t id     = 0;
+        uint8_t quality = CONFIG_ALL_DEVICES_CAMERA_JPEG_QUALITY;
+    };
+
     CHIP_ERROR EnsureCaptureStartedLocked();
     void StopCaptureTaskLocked();
     CHIP_ERROR CaptureSingleYuyvFrame(uint8_t * destBuf, size_t destSize);
     CHIP_ERROR EnsureCameraBspStartedLocked();
     void RefreshPrivacyState();
     void DispatchVideoFrame(uint32_t ptsMs, const uint8_t * data, size_t size, bool isKeyframe);
+    uint8_t ResolveSnapshotQuality(std::optional<uint16_t> streamId);
 
     static void CaptureTaskEntry(void * arg);
     void RunCaptureLoop();
@@ -96,15 +105,24 @@ private:
     std::atomic<bool> mPrivacyBlocked{ false };
     std::atomic<bool> mKeyframeRequested{ true };
 
+    // Active video encoder parameters updated on Matter thread and read by capture task.
+    std::atomic<uint16_t> mActiveVideoFps{ kTargetFps };
+    std::atomic<uint8_t> mConfigFps{ static_cast<uint8_t>(kTargetFps) };
+    std::atomic<uint8_t> mConfigGop{ 32 };
+    std::atomic<uint32_t> mConfigBitrate{ kTargetBitrate };
+    std::atomic<bool> mConfigDirty{ false };
+
     std::mutex mStreamMutex;
     std::vector<uint16_t> mActiveVideoStreams;
-    std::vector<uint16_t> mActiveSnapshotStreams;
+    std::vector<ActiveSnapshotStream> mActiveSnapshotStreams;
 
     // Task lifecycle for video capture + H.264 encode
     std::atomic<bool> mCaptureRunning{ false };
+    CHIP_ERROR mCaptureInitError      = CHIP_NO_ERROR;
     TaskHandle_t mCaptureTaskHandle   = nullptr;
     StackType_t * mCaptureTaskStack   = nullptr;
     StaticTask_t * mCaptureTaskTcb    = nullptr;
+    SemaphoreHandle_t mCaptureInitSem = nullptr;
     SemaphoreHandle_t mCaptureDoneSem = nullptr;
 
     // Serializes BSP/V4L2 access between video task teardown and on-demand snapshot capture.
@@ -114,8 +132,11 @@ private:
     // Latest YUYV frame cached in PSRAM while the video task is running so CaptureSnapshot
     // does not contend for /dev/video2.
     std::mutex mFrameCacheMutex;
+    std::condition_variable mFrameCacheCv;
     uint8_t * mLatestYuyvFrame = nullptr;
     bool mLatestYuyvValid      = false;
+    std::atomic<bool> mLatestYuyvValidAtomic{ false };
+    std::atomic<uint32_t> mSnapshotWaiters{ 0 };
 
     // Protected sinks list. Lock order: mSinksMutex must always be acquired before any sink lock.
     std::mutex mSinksMutex;

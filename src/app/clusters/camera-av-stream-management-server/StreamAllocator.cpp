@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 
 using chip::Protocols::InteractionModel::Status;
 
@@ -31,6 +32,15 @@ namespace chip {
 namespace app {
 namespace Clusters {
 namespace CameraAvStreamManagement {
+
+namespace {
+
+std::optional<bool> ToStdOptional(const Optional<bool> & opt)
+{
+    return opt.HasValue() ? std::make_optional(opt.Value()) : std::nullopt;
+}
+
+} // namespace
 
 StreamAllocator::StreamAllocator(MediaControl & mediaControl, Config config) :
     mMediaControl(mediaControl), mPrivacyObserver(config.privacyObserver),
@@ -56,19 +66,27 @@ bool StreamAllocator::IsVideoStreamCompatible(const VideoStreamStruct & candidat
         candidate.minResolution.height <= requested.minResolution.height &&
         candidate.maxResolution.width >= requested.maxResolution.width &&
         candidate.maxResolution.height >= requested.maxResolution.height && candidate.minBitRate <= requested.minBitRate &&
-        candidate.maxBitRate >= requested.maxBitRate && requested.keyFrameInterval != 0;
+        candidate.maxBitRate >= requested.maxBitRate && requested.keyFrameInterval <= kMaxKeyFrameIntervalMaxValue;
 }
 
 bool StreamAllocator::IsAudioStreamCompatible(const AudioStreamStruct & candidate, const AudioStreamStruct & requested)
 {
     return candidate.audioCodec == requested.audioCodec && candidate.channelCount >= requested.channelCount &&
-        candidate.sampleRate >= requested.sampleRate && candidate.bitDepth >= requested.bitDepth;
+        candidate.sampleRate >= requested.sampleRate && candidate.bitRate >= requested.bitRate &&
+        candidate.bitDepth >= requested.bitDepth;
+}
+
+bool StreamAllocator::IsAudioStreamReusable(const AudioStreamStruct & allocated, const AudioStreamStruct & requested)
+{
+    return allocated.audioCodec == requested.audioCodec && allocated.channelCount == requested.channelCount &&
+        allocated.sampleRate == requested.sampleRate && allocated.bitRate == requested.bitRate &&
+        allocated.bitDepth == requested.bitDepth;
 }
 
 bool StreamAllocator::IsSnapshotStreamCompatible(const SnapshotStreamStruct & candidate,
                                                  const SnapshotStreamAllocateArgs & requested)
 {
-    return candidate.imageCodec == requested.imageCodec && candidate.frameRate <= requested.maxFrameRate &&
+    return candidate.imageCodec == requested.imageCodec && candidate.frameRate >= requested.maxFrameRate &&
         candidate.minResolution.width <= requested.minResolution.width &&
         candidate.minResolution.height <= requested.minResolution.height &&
         candidate.maxResolution.width >= requested.maxResolution.width &&
@@ -188,6 +206,14 @@ Status StreamAllocator::VideoStreamModify(uint16_t streamID, Optional<bool> wate
     {
         if (entry.params.videoStreamID == streamID && entry.isAllocated)
         {
+            CHIP_ERROR err =
+                mMediaControl.OnVideoStreamModified(streamID, ToStdOptional(waterMarkEnabled), ToStdOptional(osdEnabled));
+            if (err != CHIP_NO_ERROR)
+            {
+                ChipLogError(Camera, "StreamAllocator: OnVideoStreamModified(%u) failed: %" CHIP_ERROR_FORMAT, streamID,
+                             err.Format());
+                return err.IsIMStatus() ? StatusIB(err).mStatus : Status::Failure;
+            }
             if (waterMarkEnabled.HasValue())
             {
                 entry.params.watermarkEnabled = waterMarkEnabled;
@@ -226,32 +252,48 @@ Status StreamAllocator::VideoStreamDeallocate(uint16_t streamID)
 
 Status StreamAllocator::AudioStreamAllocate(const AudioStreamStruct & allocateArgs, uint16_t & outStreamID)
 {
+    auto * cluster = GetCameraAVStreamManagementCluster();
+    VerifyOrReturnValue(cluster != nullptr, Status::Failure);
+
+    const bool supported = std::any_of(mAudioStreams.begin(), mAudioStreams.end(), [&](const AudioEntry & entry) {
+        return IsAudioStreamCompatible(entry.params, allocateArgs);
+    });
+    if (!supported)
+    {
+        return Status::DynamicConstraintError;
+    }
+
+    for (const auto & allocated : cluster->GetAllocatedAudioStreams())
+    {
+        if (IsAudioStreamReusable(allocated, allocateArgs))
+        {
+            outStreamID = allocated.audioStreamID;
+            return Status::Success;
+        }
+    }
+
     for (auto & entry : mAudioStreams)
     {
-        if (!IsAudioStreamCompatible(entry.params, allocateArgs))
+        if (entry.isAllocated || !IsAudioStreamCompatible(entry.params, allocateArgs))
         {
             continue;
         }
 
-        if (!entry.isAllocated)
+        AudioStreamStruct streamToStart = allocateArgs;
+        streamToStart.audioStreamID     = entry.params.audioStreamID;
+        CHIP_ERROR err                  = mMediaControl.StartAudioStream(streamToStart);
+        if (err != CHIP_NO_ERROR)
         {
-            AudioStreamStruct streamToStart = allocateArgs;
-            streamToStart.audioStreamID     = entry.params.audioStreamID;
-            CHIP_ERROR err                  = mMediaControl.StartAudioStream(streamToStart);
-            if (err != CHIP_NO_ERROR)
-            {
-                ChipLogError(Camera, "StreamAllocator: StartAudioStream(%u) failed: %" CHIP_ERROR_FORMAT,
-                             streamToStart.audioStreamID, err.Format());
-                return Status::Failure;
-            }
-            entry.isAllocated = true;
+            ChipLogError(Camera, "StreamAllocator: StartAudioStream(%u) failed: %" CHIP_ERROR_FORMAT, streamToStart.audioStreamID,
+                         err.Format());
+            return Status::Failure;
         }
-
-        outStreamID = entry.params.audioStreamID;
+        entry.isAllocated = true;
+        outStreamID       = entry.params.audioStreamID;
         return Status::Success;
     }
 
-    return Status::DynamicConstraintError;
+    return Status::ResourceExhausted;
 }
 
 Status StreamAllocator::AudioStreamDeallocate(uint16_t streamID)
@@ -276,9 +318,13 @@ Status StreamAllocator::AudioStreamDeallocate(uint16_t streamID)
 
 CHIP_ERROR StreamAllocator::AllocateNextSnapshotStreamId(uint16_t & outStreamId) const
 {
-    auto isUsed = [&](uint16_t id) {
-        return std::any_of(mAllocatedSnapshots.begin(), mAllocatedSnapshots.end(),
-                           [id](const SnapshotStreamStruct & s) { return s.snapshotStreamID == id; });
+    auto * cluster = GetCameraAVStreamManagementCluster();
+    VerifyOrReturnError(cluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
+
+    const auto & allocatedSnapshots = cluster->GetAllocatedSnapshotStreams();
+    auto isUsed                     = [&](uint16_t id) {
+        return std::any_of(allocatedSnapshots.begin(), allocatedSnapshots.end(),
+                                               [id](const SnapshotStreamStruct & s) { return s.snapshotStreamID == id; });
     };
 
     for (const auto & tmpl : mSnapshotTemplates)
@@ -320,23 +366,30 @@ Status StreamAllocator::SnapshotStreamAllocate(const SnapshotStreamAllocateArgs 
     if (reusableStreamId.has_value())
     {
         outStreamID = reusableStreamId.value();
-        for (auto & existing : mAllocatedSnapshots)
+        for (const auto & existing : cluster->GetAllocatedSnapshotStreams())
         {
             if (existing.snapshotStreamID == outStreamID)
             {
-                uint16_t origMinWidth  = existing.minResolution.width;
-                uint16_t origMinHeight = existing.minResolution.height;
+                SnapshotStreamStruct updated = existing;
+                updated.minResolution.width  = std::max(existing.minResolution.width, allocateArgs.minResolution.width);
+                updated.minResolution.height = std::max(existing.minResolution.height, allocateArgs.minResolution.height);
+                updated.maxResolution.width  = std::min(existing.maxResolution.width, allocateArgs.maxResolution.width);
+                updated.maxResolution.height = std::min(existing.maxResolution.height, allocateArgs.maxResolution.height);
 
-                existing.minResolution.width  = std::max(existing.minResolution.width, allocateArgs.minResolution.width);
-                existing.minResolution.height = std::max(existing.minResolution.height, allocateArgs.minResolution.height);
-                existing.maxResolution.width  = std::min(existing.maxResolution.width, allocateArgs.maxResolution.width);
-                existing.maxResolution.height = std::min(existing.maxResolution.height, allocateArgs.maxResolution.height);
-
-                if (origMinWidth != existing.minResolution.width || origMinHeight != existing.minResolution.height)
+                const bool resolutionChanged = (updated.minResolution.width != existing.minResolution.width ||
+                                                updated.minResolution.height != existing.minResolution.height ||
+                                                updated.maxResolution.width != existing.maxResolution.width ||
+                                                updated.maxResolution.height != existing.maxResolution.height);
+                if (resolutionChanged)
                 {
-                    if (mMediaControl.StopSnapshotStream(outStreamID) != CHIP_NO_ERROR ||
-                        mMediaControl.StartSnapshotStream(existing) != CHIP_NO_ERROR)
+                    if (mMediaControl.StopSnapshotStream(outStreamID) != CHIP_NO_ERROR)
                     {
+                        return Status::Failure;
+                    }
+                    if (mMediaControl.StartSnapshotStream(updated) != CHIP_NO_ERROR)
+                    {
+                        // Best-effort restore of previous stream configuration on restart failure.
+                        LogErrorOnFailure(mMediaControl.StartSnapshotStream(existing));
                         return Status::Failure;
                     }
                 }
@@ -387,37 +440,41 @@ Status StreamAllocator::SnapshotStreamAllocate(const SnapshotStreamAllocateArgs 
         return Status::Failure;
     }
 
-    mAllocatedSnapshots.push_back(newStream);
     outStreamID = newStreamId;
     return Status::Success;
 }
 
 Status StreamAllocator::SnapshotStreamModify(uint16_t streamID, Optional<bool> waterMarkEnabled, Optional<bool> osdEnabled)
 {
-    for (auto & existing : mAllocatedSnapshots)
+    auto * cluster = GetCameraAVStreamManagementCluster();
+    VerifyOrReturnValue(cluster != nullptr, Status::Failure);
+
+    const auto & allocated = cluster->GetAllocatedSnapshotStreams();
+    auto it                = std::find_if(allocated.begin(), allocated.end(),
+                                          [streamID](const SnapshotStreamStruct & s) { return s.snapshotStreamID == streamID; });
+    if (it == allocated.end())
     {
-        if (existing.snapshotStreamID == streamID)
-        {
-            if (waterMarkEnabled.HasValue())
-            {
-                existing.watermarkEnabled = waterMarkEnabled;
-            }
-            if (osdEnabled.HasValue())
-            {
-                existing.OSDEnabled = osdEnabled;
-            }
-            return Status::Success;
-        }
+        return Status::NotFound;
     }
 
-    return Status::NotFound;
+    CHIP_ERROR err = mMediaControl.OnSnapshotStreamModified(streamID, ToStdOptional(waterMarkEnabled), ToStdOptional(osdEnabled));
+    if (err != CHIP_NO_ERROR)
+    {
+        ChipLogError(Camera, "StreamAllocator: OnSnapshotStreamModified(%u) failed: %" CHIP_ERROR_FORMAT, streamID, err.Format());
+        return err.IsIMStatus() ? StatusIB(err).mStatus : Status::Failure;
+    }
+    return Status::Success;
 }
 
 Status StreamAllocator::SnapshotStreamDeallocate(uint16_t streamID)
 {
-    auto it = std::find_if(mAllocatedSnapshots.begin(), mAllocatedSnapshots.end(),
-                           [streamID](const SnapshotStreamStruct & s) { return s.snapshotStreamID == streamID; });
-    if (it == mAllocatedSnapshots.end())
+    auto * cluster = GetCameraAVStreamManagementCluster();
+    VerifyOrReturnValue(cluster != nullptr, Status::Failure);
+
+    const auto & allocated = cluster->GetAllocatedSnapshotStreams();
+    auto it                = std::find_if(allocated.begin(), allocated.end(),
+                                          [streamID](const SnapshotStreamStruct & s) { return s.snapshotStreamID == streamID; });
+    if (it == allocated.end())
     {
         return Status::NotFound;
     }
@@ -429,7 +486,6 @@ Status StreamAllocator::SnapshotStreamDeallocate(uint16_t streamID)
         return Status::Failure;
     }
 
-    mAllocatedSnapshots.erase(it);
     return Status::Success;
 }
 
@@ -476,10 +532,37 @@ Status StreamAllocator::CaptureSnapshot(DataModel::Nullable<uint16_t> streamID, 
     return Status::Success;
 }
 
+void StreamAllocator::NotifyLoadedPrivacyAttributes()
+{
+    mMediaControl.OnAttributeChanged(Attributes::SoftLivestreamPrivacyModeEnabled::Id);
+    mMediaControl.OnAttributeChanged(Attributes::SoftRecordingPrivacyModeEnabled::Id);
+    mMediaControl.OnAttributeChanged(Attributes::HardPrivacyModeOn::Id);
+
+    auto * cluster = GetCameraAVStreamManagementCluster();
+    if (mPrivacyObserver == nullptr || cluster == nullptr)
+    {
+        return;
+    }
+
+    mPrivacyObserver->OnSoftLivestreamPrivacyModeChanged(cluster->GetSoftLivestreamPrivacyModeEnabled());
+    mPrivacyObserver->OnSoftRecordingPrivacyModeChanged(cluster->GetSoftRecordingPrivacyModeEnabled());
+    mPrivacyObserver->OnHardPrivacyModeChanged(cluster->GetHardPrivacyModeOn());
+}
+
 CHIP_ERROR StreamAllocator::PersistentAttributesLoadedCallback()
 {
     auto * cluster = GetCameraAVStreamManagementCluster();
     VerifyOrReturnError(cluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
+
+    NotifyLoadedPrivacyAttributes();
+
+    CHIP_ERROR firstErr = CHIP_NO_ERROR;
+    auto recordError    = [&](CHIP_ERROR err) {
+        if (firstErr == CHIP_NO_ERROR)
+        {
+            firstErr = err;
+        }
+    };
 
     for (const auto & persistedStream : cluster->GetAllocatedVideoStreams())
     {
@@ -488,9 +571,18 @@ CHIP_ERROR StreamAllocator::PersistentAttributesLoadedCallback()
         });
         if (it != mVideoStreams.end())
         {
-            ReturnErrorOnFailure(mMediaControl.StartVideoStream(persistedStream));
-            it->isAllocated = true;
-            it->isStarted   = true;
+            CHIP_ERROR err = mMediaControl.StartVideoStream(persistedStream);
+            if (err == CHIP_NO_ERROR)
+            {
+                it->isAllocated = true;
+                it->isStarted   = true;
+            }
+            else
+            {
+                ChipLogError(Camera, "StreamAllocator: failed to restore video stream %u: %" CHIP_ERROR_FORMAT,
+                             persistedStream.videoStreamID, err.Format());
+                recordError(err);
+            }
         }
     }
 
@@ -501,19 +593,32 @@ CHIP_ERROR StreamAllocator::PersistentAttributesLoadedCallback()
         });
         if (it != mAudioStreams.end())
         {
-            ReturnErrorOnFailure(mMediaControl.StartAudioStream(persistedStream));
-            it->isAllocated = true;
+            CHIP_ERROR err = mMediaControl.StartAudioStream(persistedStream);
+            if (err == CHIP_NO_ERROR)
+            {
+                it->isAllocated = true;
+            }
+            else
+            {
+                ChipLogError(Camera, "StreamAllocator: failed to restore audio stream %u: %" CHIP_ERROR_FORMAT,
+                             persistedStream.audioStreamID, err.Format());
+                recordError(err);
+            }
         }
     }
 
-    mAllocatedSnapshots.clear();
     for (const auto & persistedStream : cluster->GetAllocatedSnapshotStreams())
     {
-        ReturnErrorOnFailure(mMediaControl.StartSnapshotStream(persistedStream));
-        mAllocatedSnapshots.push_back(persistedStream);
+        CHIP_ERROR err = mMediaControl.StartSnapshotStream(persistedStream);
+        if (err != CHIP_NO_ERROR)
+        {
+            ChipLogError(Camera, "StreamAllocator: failed to restore snapshot stream %u: %" CHIP_ERROR_FORMAT,
+                         persistedStream.snapshotStreamID, err.Format());
+            recordError(err);
+        }
     }
 
-    return CHIP_NO_ERROR;
+    return firstErr;
 }
 
 const std::vector<VideoStreamStruct> & StreamAllocator::GetAllocatedVideoStreams() const
@@ -536,88 +641,6 @@ const std::vector<AudioStreamStruct> & StreamAllocator::GetAllocatedAudioStreams
         return kEmptyAudioStreams;
     }
     return cluster->GetAllocatedAudioStreams();
-}
-
-CHIP_ERROR StreamAllocator::AcquireStreams(const std::vector<uint16_t> & audioStreams, const std::vector<uint16_t> & videoStreams)
-{
-    auto * cluster = GetCameraAVStreamManagementCluster();
-    VerifyOrReturnError(cluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
-
-    std::vector<uint16_t> acquiredAudio;
-    std::vector<uint16_t> acquiredVideo;
-
-    auto rollback = [&]() {
-        for (uint16_t id : acquiredAudio)
-        {
-            LogErrorOnFailure(cluster->UpdateAudioStreamRefCount(id, /* shouldIncrement = */ false));
-        }
-        for (uint16_t id : acquiredVideo)
-        {
-            LogErrorOnFailure(cluster->UpdateVideoStreamRefCount(id, /* shouldIncrement = */ false));
-        }
-    };
-
-    for (uint16_t id : audioStreams)
-    {
-        CHIP_ERROR err = cluster->UpdateAudioStreamRefCount(id, /* shouldIncrement = */ true);
-        if (err != CHIP_NO_ERROR)
-        {
-            rollback();
-            return err;
-        }
-        acquiredAudio.push_back(id);
-    }
-
-    for (uint16_t id : videoStreams)
-    {
-        CHIP_ERROR err = cluster->UpdateVideoStreamRefCount(id, /* shouldIncrement = */ true);
-        if (err != CHIP_NO_ERROR)
-        {
-            rollback();
-            return err;
-        }
-        acquiredVideo.push_back(id);
-    }
-
-    return CHIP_NO_ERROR;
-}
-
-CHIP_ERROR StreamAllocator::ReleaseStreams(const std::vector<uint16_t> & audioStreams, const std::vector<uint16_t> & videoStreams)
-{
-    auto * cluster = GetCameraAVStreamManagementCluster();
-    VerifyOrReturnError(cluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
-
-    CHIP_ERROR firstErr = CHIP_NO_ERROR;
-
-    for (uint16_t id : audioStreams)
-    {
-        CHIP_ERROR err = cluster->UpdateAudioStreamRefCount(id, /* shouldIncrement = */ false);
-        if (err != CHIP_NO_ERROR)
-        {
-            ChipLogError(Camera, "StreamAllocator: failed to decrement audio stream %u refcount: %" CHIP_ERROR_FORMAT, id,
-                         err.Format());
-            if (firstErr == CHIP_NO_ERROR)
-            {
-                firstErr = err;
-            }
-        }
-    }
-
-    for (uint16_t id : videoStreams)
-    {
-        CHIP_ERROR err = cluster->UpdateVideoStreamRefCount(id, /* shouldIncrement = */ false);
-        if (err != CHIP_NO_ERROR)
-        {
-            ChipLogError(Camera, "StreamAllocator: failed to decrement video stream %u refcount: %" CHIP_ERROR_FORMAT, id,
-                         err.Format());
-            if (firstErr == CHIP_NO_ERROR)
-            {
-                firstErr = err;
-            }
-        }
-    }
-
-    return firstErr;
 }
 
 } // namespace CameraAvStreamManagement

@@ -69,7 +69,6 @@ if (CONFIG_ALL_DEVICES_ENABLE_CAMERA)
     list(APPEND APP_TOPLEVEL_EXTRA_SRCS
         "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/features/PowerSourceFeature.cpp"
         "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/features/TimeSynchronizationFeature.cpp"
-        "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/features/CodeDrivenTlsDelegates.cpp"
         "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/features/TlsFeature.cpp"
     )
 endif()

@@ -108,8 +108,8 @@ void WebRTCTransportRequestorClient::PendingRequest::OnDone(CommandSender * send
     }
 }
 
-WebRTCTransportRequestorClient::WebRTCTransportRequestorClient(CASESessionManager & caseSessionManager) :
-    mCASESessionManager(caseSessionManager)
+WebRTCTransportRequestorClient::WebRTCTransportRequestorClient(CASESessionManager & caseSessionManager, size_t maxPendingRequests) :
+    mCASESessionManager(caseSessionManager), mMaxPendingRequests(maxPendingRequests)
 {}
 
 WebRTCTransportRequestorClient::~WebRTCTransportRequestorClient()
@@ -222,9 +222,28 @@ void WebRTCTransportRequestorClient::CancelRequest(PendingRequest & request)
 
 CHIP_ERROR WebRTCTransportRequestorClient::EnqueueAndStart(std::unique_ptr<PendingRequest> request)
 {
+    VerifyOrReturnError(mPendingRequests.size() < mMaxPendingRequests, CHIP_ERROR_NO_MEMORY);
+
     PendingRequest * rawPtr = request.get();
+    CHIP_ERROR syncErr      = CHIP_NO_ERROR;
+    rawPtr->syncStartError  = &syncErr;
+
     mPendingRequests.push_back(std::move(request));
     EstablishSession(*rawPtr);
+
+    if (syncErr != CHIP_NO_ERROR)
+    {
+        return syncErr;
+    }
+
+    for (auto & pending : mPendingRequests)
+    {
+        if (pending.get() == rawPtr)
+        {
+            pending->syncStartError = nullptr;
+            break;
+        }
+    }
     return CHIP_NO_ERROR;
 }
 
@@ -261,6 +280,11 @@ void WebRTCTransportRequestorClient::OnDeviceConnectedCallback(void * context, M
         ChipLogError(Zcl, "WebRTCTransportRequestorClient: SendCommand failed for session %u: %" CHIP_ERROR_FORMAT,
                      request->sessionId, err.Format());
         std::unique_ptr<PendingRequest> owned = request->client.TakeRequest(request);
+        if (owned && owned->syncStartError != nullptr)
+        {
+            *owned->syncStartError = err;
+            return;
+        }
         if (owned && !owned->cancelled && owned->callback != nullptr)
         {
             Callback * cb   = owned->callback;
@@ -280,6 +304,11 @@ void WebRTCTransportRequestorClient::OnDeviceConnectionFailureCallback(void * co
                  request->sessionId, error.Format());
 
     std::unique_ptr<PendingRequest> owned = request->client.TakeRequest(request);
+    if (owned && owned->syncStartError != nullptr)
+    {
+        *owned->syncStartError = error;
+        return;
+    }
     if (owned && !owned->cancelled && owned->callback != nullptr)
     {
         Callback * cb   = owned->callback;
@@ -288,26 +317,24 @@ void WebRTCTransportRequestorClient::OnDeviceConnectionFailureCallback(void * co
     }
 }
 
-CHIP_ERROR WebRTCTransportRequestorClient::BuildOffer(const PendingRequest & request, uint16_t & outWireSessionId,
-                                                      Clusters::WebRTCTransportRequestor::Commands::Offer::Type & outCmd) const
+void WebRTCTransportRequestorClient::BuildOffer(const PendingRequest & request, uint16_t & outWireSessionId,
+                                                Clusters::WebRTCTransportRequestor::Commands::Offer::Type & outCmd) const
 {
     outWireSessionId = request.sessionId;
     CHIP_FAULT_INJECT(chip::FaultInjection::kFault_ModifyWebRTCOfferSessionId, outWireSessionId++);
 
     outCmd.webRTCSessionID = outWireSessionId;
     outCmd.sdp             = CharSpan(request.sdp.data(), request.sdp.size());
-    return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCTransportRequestorClient::BuildAnswer(const PendingRequest & request, uint16_t & outWireSessionId,
-                                                       Clusters::WebRTCTransportRequestor::Commands::Answer::Type & outCmd) const
+void WebRTCTransportRequestorClient::BuildAnswer(const PendingRequest & request, uint16_t & outWireSessionId,
+                                                 Clusters::WebRTCTransportRequestor::Commands::Answer::Type & outCmd) const
 {
     outWireSessionId = request.sessionId;
     CHIP_FAULT_INJECT(chip::FaultInjection::kFault_ModifyWebRTCAnswerSessionId, outWireSessionId++);
 
     outCmd.webRTCSessionID = outWireSessionId;
     outCmd.sdp             = CharSpan(request.sdp.data(), request.sdp.size());
-    return CHIP_NO_ERROR;
 }
 
 CHIP_ERROR WebRTCTransportRequestorClient::BuildICECandidates(
@@ -351,12 +378,11 @@ CHIP_ERROR WebRTCTransportRequestorClient::BuildICECandidates(
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCTransportRequestorClient::BuildEnd(const PendingRequest & request,
-                                                    Clusters::WebRTCTransportRequestor::Commands::End::Type & outCmd) const
+void WebRTCTransportRequestorClient::BuildEnd(const PendingRequest & request,
+                                              Clusters::WebRTCTransportRequestor::Commands::End::Type & outCmd) const
 {
     outCmd.webRTCSessionID = request.sessionId;
     outCmd.reason          = request.endReason;
-    return CHIP_NO_ERROR;
 }
 
 CHIP_ERROR WebRTCTransportRequestorClient::SendCommand(PendingRequest & request, Messaging::ExchangeManager & exchangeMgr,
@@ -367,7 +393,7 @@ CHIP_ERROR WebRTCTransportRequestorClient::SendCommand(PendingRequest & request,
     case CommandType::kOffer: {
         uint16_t wireSessionId = 0;
         Clusters::WebRTCTransportRequestor::Commands::Offer::Type cmd;
-        ReturnErrorOnFailure(BuildOffer(request, wireSessionId, cmd));
+        BuildOffer(request, wireSessionId, cmd);
         return InvokeOnSession(request, Clusters::WebRTCTransportRequestor::Commands::Offer::Id,
                                DataModel::EncodableType<Clusters::WebRTCTransportRequestor::Commands::Offer::Type>(cmd),
                                exchangeMgr, sessionHandle);
@@ -375,7 +401,7 @@ CHIP_ERROR WebRTCTransportRequestorClient::SendCommand(PendingRequest & request,
     case CommandType::kAnswer: {
         uint16_t wireSessionId = 0;
         Clusters::WebRTCTransportRequestor::Commands::Answer::Type cmd;
-        ReturnErrorOnFailure(BuildAnswer(request, wireSessionId, cmd));
+        BuildAnswer(request, wireSessionId, cmd);
         return InvokeOnSession(request, Clusters::WebRTCTransportRequestor::Commands::Answer::Id,
                                DataModel::EncodableType<Clusters::WebRTCTransportRequestor::Commands::Answer::Type>(cmd),
                                exchangeMgr, sessionHandle);
@@ -391,7 +417,7 @@ CHIP_ERROR WebRTCTransportRequestorClient::SendCommand(PendingRequest & request,
     }
     case CommandType::kEnd: {
         Clusters::WebRTCTransportRequestor::Commands::End::Type cmd;
-        ReturnErrorOnFailure(BuildEnd(request, cmd));
+        BuildEnd(request, cmd);
         return InvokeOnSession(request, Clusters::WebRTCTransportRequestor::Commands::End::Id,
                                DataModel::EncodableType<Clusters::WebRTCTransportRequestor::Commands::End::Type>(cmd), exchangeMgr,
                                sessionHandle);
@@ -407,9 +433,18 @@ CHIP_ERROR WebRTCTransportRequestorClient::InvokeOnSession(PendingRequest & requ
 {
     VerifyOrReturnError(!request.commandSender, CHIP_ERROR_INCORRECT_STATE);
 
+    const bool allowsLargePayload = sessionHandle->AllowsLargePayload();
+    if (!allowsLargePayload && (request.commandType == CommandType::kOffer || request.commandType == CommandType::kAnswer))
+    {
+        ChipLogProgress(Zcl,
+                        "WebRTCTransportRequestorClient: session %u using non-large-payload transport for SDP (%u bytes); "
+                        "large SDPs may fail over UDP",
+                        request.sessionId, static_cast<unsigned>(request.sdp.size()));
+    }
+
     request.commandSender = Platform::MakeUnique<CommandSender>(&request, &exchangeMgr, sessionHandle,
                                                                 /* aIsTimedRequest = */ false, /* aSuppressResponse = */ false,
-                                                                sessionHandle->AllowsLargePayload());
+                                                                allowsLargePayload);
     VerifyOrReturnError(request.commandSender != nullptr, CHIP_ERROR_NO_MEMORY);
 
     CommandPathParams commandPath{ request.endpoint, Clusters::WebRTCTransportRequestor::Id, commandId,

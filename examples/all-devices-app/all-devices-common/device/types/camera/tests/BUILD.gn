@@ -19,9 +19,9 @@ import("${chip_root}/build/chip/tests.gni")
 
 if (chip_build_tests) {
   chip_test_suite("tests") {
-    output_name = "TestCameraDevice"
+    output_name = "TestCamera"
 
-    test_sources = [ "TestCameraDevice.cpp" ]
+    test_sources = [ "TestCamera.cpp" ]
 
     cflags = [ "-Wconversion" ]
 

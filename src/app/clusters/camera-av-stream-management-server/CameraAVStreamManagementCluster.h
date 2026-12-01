@@ -18,6 +18,7 @@
 #pragma once
 
 #include <app/StatusResponse.h>
+#include <app/clusters/camera-av-stream-management-server/Types.h>
 #include <app/reporting/reporting.h>
 #include <app/server-cluster/DefaultServerCluster.h>
 #include <clusters/CameraAvStreamManagement/Attributes.h>
@@ -33,16 +34,6 @@ namespace chip {
 namespace app {
 namespace Clusters {
 namespace CameraAvStreamManagement {
-
-using VideoStreamStruct            = Structs::VideoStreamStruct::Type;
-using AudioStreamStruct            = Structs::AudioStreamStruct::Type;
-using SnapshotStreamStruct         = Structs::SnapshotStreamStruct::Type;
-using AudioCapabilitiesStruct      = Structs::AudioCapabilitiesStruct::Type;
-using VideoSensorParamsStruct      = Structs::VideoSensorParamsStruct::Type;
-using SnapshotCapabilitiesStruct   = Structs::SnapshotCapabilitiesStruct::Type;
-using VideoResolutionStruct        = Structs::VideoResolutionStruct::Type;
-using RateDistortionTradeOffStruct = Structs::RateDistortionTradeOffPointsStruct::Type;
-using StreamUsageEnum              = Globals::StreamUsageEnum;
 
 constexpr uint8_t kMaxSpeakerLevel              = 254;
 constexpr uint8_t kMaxMicrophoneLevel           = 254;
@@ -143,14 +134,6 @@ template <AttributeId TAttributeId>
 struct StreamTraits;
 
 class CameraAVStreamManagementCluster;
-
-// ImageSnapshot response data for a CaptureSnapshot command.
-struct ImageSnapshot
-{
-    std::vector<uint8_t> data;      // Buffer to hold the image data
-    VideoResolutionStruct imageRes; // Image resolution
-    ImageCodecEnum imageCodec;      // Image codec used
-};
 
 /** @brief
  *  Defines interfaces for implementing application-specific logic for various aspects of the CameraAvStreamManagement Cluster.

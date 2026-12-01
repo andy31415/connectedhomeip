@@ -20,7 +20,10 @@ import("${chip_root}/build/chip/chip_test_suite.gni")
 chip_test_suite("tests") {
   output_name = "libTestTLSClientManagementCluster"
 
-  test_sources = [ "TestTLSClientManagementCluster.cpp" ]
+  test_sources = [
+    "TestDefaultTLSClientManagementDelegate.cpp",
+    "TestTLSClientManagementCluster.cpp",
+  ]
 
   cflags = [ "-Wconversion" ]
 

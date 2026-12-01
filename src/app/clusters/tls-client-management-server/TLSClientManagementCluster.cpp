@@ -87,6 +87,7 @@ void TLSClientManagementCluster::Shutdown(ClusterShutdownType)
 {
     ChipLogProgress(DataManagement, "TLSClientManagementCluster: shutdown");
 
+    mDelegate.Finish();
     mCertificateTable.Finish();
     mContext.fabricTable.RemoveFabricDelegate(this);
 

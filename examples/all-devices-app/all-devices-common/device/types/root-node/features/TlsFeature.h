@@ -20,12 +20,13 @@
 #include <cstdint>
 
 #include <app/clusters/tls-certificate-management-server/CertificateTableImpl.h>
+#include <app/clusters/tls-certificate-management-server/DefaultTLSCertificateManagementDelegate.h>
 #include <app/clusters/tls-certificate-management-server/TLSCertificateManagementCluster.h>
+#include <app/clusters/tls-client-management-server/DefaultTLSClientManagementDelegate.h>
 #include <app/clusters/tls-client-management-server/TLSClientManagementCluster.h>
 #include <app/server-cluster/ServerClusterInterfaceRegistry.h>
 #include <data-model-providers/codedriven/CodeDrivenDataModelProvider.h>
 #include <device/types/root-node/RootNode.h>
-#include <device/types/root-node/features/CodeDrivenTlsDelegates.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
 
@@ -70,8 +71,8 @@ public:
 private:
     Context mContext;
     Clusters::Tls::CertificateTableImpl mCertificateTable;
-    CodeDrivenTlsCertificateManagementDelegate mCertDelegate{ mCertificateTable };
-    CodeDrivenTlsClientManagementDelegate mClientDelegate;
+    Clusters::DefaultTLSCertificateManagementDelegate mCertDelegate{ mCertificateTable };
+    Clusters::DefaultTLSClientManagementDelegate mClientDelegate;
     LazyRegisteredServerCluster<Clusters::TLSCertificateManagementCluster> mTlsCertificateCluster;
     LazyRegisteredServerCluster<Clusters::TLSClientManagementCluster> mTlsClientCluster;
 };

@@ -17,6 +17,7 @@
  */
 
 #include "CameraAvStreamManagementClusterWidget.h"
+#include "DisplayBoard.h"
 #include "DisplayNotificationHub.h"
 #include "Ui.h"
 
@@ -26,25 +27,31 @@
 #include <lib/support/StringBuilder.h>
 #include <platform/CHIPDeviceLayer.h>
 
+#include <atomic>
+#include <memory>
+#include <new>
+
 namespace chip::app {
 
 namespace {
 
 using namespace Clusters::CameraAvStreamManagement;
 
-struct AvsmWidgetRefs
+struct AvsmWidgetState
 {
-    CameraAVStreamManagementCluster * cluster;
-    lv_obj_t * streamsLabel;
-    lv_obj_t * detailsLabel;
-    lv_obj_t * privacyLabel;
-    lv_obj_t * privacyBtn;
-    lv_obj_t * privacyBtnLabel;
+    CameraAVStreamManagementCluster * cluster = nullptr;
+    lv_obj_t * streamsLabel                   = nullptr;
+    lv_obj_t * detailsLabel                   = nullptr;
+    lv_obj_t * privacyLabel                   = nullptr;
+    lv_obj_t * privacyBtn                     = nullptr;
+    lv_obj_t * privacyBtnLabel                = nullptr;
+    std::atomic<bool> alive{ true };
 };
 
-void UpdateAvsmWidget(const AvsmWidgetRefs & refs)
+// Must be called on the CHIP thread with DisplayBoard::Lock() held.
+void UpdateAvsmWidgetLocked(const AvsmWidgetState & state)
 {
-    auto & cluster      = *refs.cluster;
+    auto & cluster      = *state.cluster;
     const auto & videos = cluster.GetAllocatedVideoStreams();
     const auto & audios = cluster.GetAllocatedAudioStreams();
     const auto & snaps  = cluster.GetAllocatedSnapshotStreams();
@@ -52,24 +59,25 @@ void UpdateAvsmWidget(const AvsmWidgetRefs & refs)
     StringBuilder<96> summary;
     summary.AddFormat("Video: %u  Snap: %u  Audio: %u", static_cast<unsigned int>(videos.size()),
                       static_cast<unsigned int>(snaps.size()), static_cast<unsigned int>(audios.size()));
-    lv_label_set_text(refs.streamsLabel, summary.c_str());
+    lv_label_set_text(state.streamsLabel, summary.c_str());
 
+    const uint16_t currentFps = cluster.GetCurrentFrameRate();
     StringBuilder<160> details;
     if (videos.empty() && snaps.empty())
     {
         const auto & sensor = cluster.GetVideoSensorParams();
-        details.AddFormat(
-            "Sensor %ux%u @ %u fps (no active streams)", static_cast<unsigned int>(sensor.sensorWidth),
-            static_cast<unsigned int>(sensor.sensorHeight),
-            static_cast<unsigned int>(cluster.GetCurrentFrameRate() > 0 ? cluster.GetCurrentFrameRate() : sensor.maxFPS));
+        details.AddFormat("Sensor %ux%u @ %u fps (no active streams)", static_cast<unsigned int>(sensor.sensorWidth),
+                          static_cast<unsigned int>(sensor.sensorHeight),
+                          static_cast<unsigned int>(currentFps > 0 ? currentFps : sensor.maxFPS));
     }
     else
     {
         for (const auto & v : videos)
         {
+            const uint16_t displayFps = currentFps > 0 ? currentFps : v.maxFrameRate;
             details.AddFormat("%sV#%u %ux%u @%ufps ref=%u", details.Empty() ? "" : "\n", static_cast<unsigned int>(v.videoStreamID),
                               static_cast<unsigned int>(v.maxResolution.width), static_cast<unsigned int>(v.maxResolution.height),
-                              static_cast<unsigned int>(v.maxFrameRate), static_cast<unsigned int>(v.referenceCount));
+                              static_cast<unsigned int>(displayFps), static_cast<unsigned int>(v.referenceCount));
         }
         for (const auto & s : snaps)
         {
@@ -78,31 +86,51 @@ void UpdateAvsmWidget(const AvsmWidgetRefs & refs)
                               static_cast<unsigned int>(s.referenceCount));
         }
     }
-    lv_label_set_text(refs.detailsLabel, details.c_str());
+    lv_label_set_text(state.detailsLabel, details.c_str());
 
-    if (refs.privacyLabel != nullptr && refs.privacyBtn != nullptr && refs.privacyBtnLabel != nullptr)
+    if (state.privacyLabel != nullptr && state.privacyBtn != nullptr && state.privacyBtnLabel != nullptr)
     {
         const bool softPrivacy = cluster.GetSoftLivestreamPrivacyModeEnabled();
         const bool hardPrivacy = cluster.GetHardPrivacyModeOn();
         if (hardPrivacy)
         {
-            lv_label_set_text_static(refs.privacyLabel, "Privacy: HARD ON");
-            lv_obj_set_style_text_color(refs.privacyLabel, Ui::Danger(), LV_PART_MAIN);
+            lv_label_set_text_static(state.privacyLabel, "Privacy: HARD ON");
+            lv_obj_set_style_text_color(state.privacyLabel, Ui::Danger(), LV_PART_MAIN);
         }
         else if (softPrivacy)
         {
-            lv_label_set_text_static(refs.privacyLabel, "Privacy: ON");
-            lv_obj_set_style_text_color(refs.privacyLabel, Ui::Warning(), LV_PART_MAIN);
+            lv_label_set_text_static(state.privacyLabel, "Privacy: ON");
+            lv_obj_set_style_text_color(state.privacyLabel, Ui::Warning(), LV_PART_MAIN);
         }
         else
         {
-            lv_label_set_text_static(refs.privacyLabel, "Privacy: OFF");
-            lv_obj_set_style_text_color(refs.privacyLabel, Ui::Success(), LV_PART_MAIN);
+            lv_label_set_text_static(state.privacyLabel, "Privacy: OFF");
+            lv_obj_set_style_text_color(state.privacyLabel, Ui::Success(), LV_PART_MAIN);
         }
 
-        lv_label_set_text_static(refs.privacyBtnLabel, softPrivacy ? "Resume" : "Mute Cam");
-        lv_obj_set_style_bg_color(refs.privacyBtn, softPrivacy ? Ui::Success() : Ui::Danger(), LV_PART_MAIN);
+        lv_label_set_text_static(state.privacyBtnLabel, softPrivacy ? "Resume" : "Mute Cam");
+        lv_obj_set_style_bg_color(state.privacyBtn, softPrivacy ? Ui::Success() : Ui::Danger(), LV_PART_MAIN);
     }
+}
+
+void RefreshAvsmWidgetOnChipThread(std::shared_ptr<AvsmWidgetState> * holder)
+{
+    std::unique_ptr<std::shared_ptr<AvsmWidgetState>> owned(holder);
+    if (owned == nullptr || *owned == nullptr || !(*owned)->alive.load(std::memory_order_acquire))
+    {
+        return;
+    }
+
+    // Lock order matches DisplayNotificationHub::OnAttributeChanged (CHIP thread -> DisplayBoard::Lock).
+    if (!DisplayBoard::Lock())
+    {
+        return;
+    }
+    if ((*owned)->alive.load(std::memory_order_acquire))
+    {
+        UpdateAvsmWidgetLocked(**owned);
+    }
+    DisplayBoard::Unlock();
 }
 
 } // namespace
@@ -122,12 +150,14 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
     lv_obj_t * streamsLabel = lv_label_create(card);
     lv_obj_set_style_text_font(streamsLabel, Ui::BodyFont(), LV_PART_MAIN);
     lv_obj_set_style_text_color(streamsLabel, Ui::Text(), LV_PART_MAIN);
+    lv_label_set_text_static(streamsLabel, "Video: -  Snap: -  Audio: -");
 
     lv_obj_t * detailsLabel = lv_label_create(card);
     lv_obj_set_width(detailsLabel, LV_PCT(100));
     lv_obj_set_style_text_font(detailsLabel, Ui::CaptionFont(), LV_PART_MAIN);
     lv_obj_set_style_text_color(detailsLabel, Ui::TextMuted(), LV_PART_MAIN);
     lv_label_set_long_mode(detailsLabel, LV_LABEL_LONG_WRAP);
+    lv_label_set_text_static(detailsLabel, "Loading stream state...");
 
     lv_obj_t * privacyLabel    = nullptr;
     lv_obj_t * privacyBtn      = nullptr;
@@ -144,6 +174,7 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
         lv_obj_clear_flag(privacyRow, LV_OBJ_FLAG_SCROLLABLE);
 
         privacyLabel = lv_label_create(privacyRow);
+        lv_label_set_text_static(privacyLabel, "Privacy: ...");
 
         privacyBtn = lv_button_create(privacyRow);
         lv_obj_set_width(privacyBtn, 104);
@@ -154,6 +185,7 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
 
         privacyBtnLabel = lv_label_create(privacyBtn);
         lv_obj_set_style_text_color(privacyBtnLabel, lv_color_white(), LV_PART_MAIN);
+        lv_label_set_text_static(privacyBtnLabel, "...");
 
         lv_obj_add_event_cb(
             privacyBtn,
@@ -167,26 +199,69 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
             LV_EVENT_CLICKED, &cluster);
     }
 
-    AvsmWidgetRefs refs{ &cluster, streamsLabel, detailsLabel, privacyLabel, privacyBtn, privacyBtnLabel };
-    UpdateAvsmWidget(refs);
+    auto state             = std::make_shared<AvsmWidgetState>();
+    state->cluster         = &cluster;
+    state->streamsLabel    = streamsLabel;
+    state->detailsLabel    = detailsLabel;
+    state->privacyLabel    = privacyLabel;
+    state->privacyBtn      = privacyBtn;
+    state->privacyBtnLabel = privacyBtnLabel;
 
-    DisplayNotificationHub::Instance().Subscribe(card, cluster.GetPaths()[0].mEndpointId, Clusters::CameraAvStreamManagement::Id,
-                                                 [refs](const ConcreteAttributePath & path) {
-                                                     switch (path.mAttributeId)
-                                                     {
-                                                     case Attributes::AllocatedVideoStreams::Id:
-                                                     case Attributes::AllocatedAudioStreams::Id:
-                                                     case Attributes::AllocatedSnapshotStreams::Id:
-                                                     case Attributes::SoftLivestreamPrivacyModeEnabled::Id:
-                                                     case Attributes::SoftRecordingPrivacyModeEnabled::Id:
-                                                     case Attributes::HardPrivacyModeOn::Id:
-                                                     case Attributes::CurrentFrameRate::Id:
-                                                         UpdateAvsmWidget(refs);
-                                                         break;
-                                                     default:
-                                                         break;
-                                                     }
-                                                 });
+    auto * deleteHolder = new (std::nothrow) std::shared_ptr<AvsmWidgetState>(state);
+    if (deleteHolder != nullptr)
+    {
+        lv_obj_add_event_cb(
+            card,
+            [](lv_event_t * event) {
+                auto * holder = static_cast<std::shared_ptr<AvsmWidgetState> *>(lv_event_get_user_data(event));
+                if (holder != nullptr)
+                {
+                    if (*holder != nullptr)
+                    {
+                        (*holder)->alive.store(false, std::memory_order_release);
+                    }
+                    delete holder;
+                }
+            },
+            LV_EVENT_DELETE, deleteHolder);
+
+        // Defer initial cluster vector reads to the CHIP thread so the LVGL task never races with Matter mutations.
+        auto * refreshHolder = new (std::nothrow) std::shared_ptr<AvsmWidgetState>(state);
+        if (refreshHolder != nullptr)
+        {
+            if (DeviceLayer::SystemLayer().ScheduleLambda([refreshHolder]() { RefreshAvsmWidgetOnChipThread(refreshHolder); }) !=
+                CHIP_NO_ERROR)
+            {
+                delete refreshHolder;
+            }
+        }
+    }
+
+    const auto paths = cluster.GetPaths();
+    if (!paths.empty())
+    {
+        DisplayNotificationHub::Instance().Subscribe(card, paths[0].mEndpointId, Clusters::CameraAvStreamManagement::Id,
+                                                     [state](const ConcreteAttributePath & path) {
+                                                         if (!state->alive.load(std::memory_order_acquire))
+                                                         {
+                                                             return;
+                                                         }
+                                                         switch (path.mAttributeId)
+                                                         {
+                                                         case Attributes::AllocatedVideoStreams::Id:
+                                                         case Attributes::AllocatedAudioStreams::Id:
+                                                         case Attributes::AllocatedSnapshotStreams::Id:
+                                                         case Attributes::SoftLivestreamPrivacyModeEnabled::Id:
+                                                         case Attributes::SoftRecordingPrivacyModeEnabled::Id:
+                                                         case Attributes::HardPrivacyModeOn::Id:
+                                                         case Attributes::CurrentFrameRate::Id:
+                                                             UpdateAvsmWidgetLocked(*state);
+                                                             break;
+                                                         default:
+                                                             break;
+                                                         }
+                                                     });
+    }
 
     return card;
 }

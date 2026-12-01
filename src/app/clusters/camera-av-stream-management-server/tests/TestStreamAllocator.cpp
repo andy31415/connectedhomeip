@@ -98,7 +98,28 @@ public:
         return CHIP_NO_ERROR;
     }
 
+    CHIP_ERROR OnVideoStreamModified(uint16_t streamId, std::optional<bool> watermarkEnabled,
+                                     std::optional<bool> osdEnabled) override
+    {
+        modifiedVideoStreams.push_back({ streamId, watermarkEnabled, osdEnabled });
+        return CHIP_NO_ERROR;
+    }
+
+    CHIP_ERROR OnSnapshotStreamModified(uint16_t streamId, std::optional<bool> watermarkEnabled,
+                                        std::optional<bool> osdEnabled) override
+    {
+        modifiedSnapshotStreams.push_back({ streamId, watermarkEnabled, osdEnabled });
+        return CHIP_NO_ERROR;
+    }
+
     void OnAttributeChanged(AttributeId attributeId) override { changedAttributes.push_back(attributeId); }
+
+    struct StreamModifyRecord
+    {
+        uint16_t streamId;
+        std::optional<bool> watermarkEnabled;
+        std::optional<bool> osdEnabled;
+    };
 
     CHIP_ERROR startVideoResult      = CHIP_NO_ERROR;
     CHIP_ERROR stopVideoResult       = CHIP_NO_ERROR;
@@ -115,6 +136,8 @@ public:
     std::vector<SnapshotStreamStruct> startedSnapshotStreams;
     std::vector<uint16_t> stoppedSnapshotStreamIds;
     std::vector<std::optional<uint16_t>> capturedStreamIds;
+    std::vector<StreamModifyRecord> modifiedVideoStreams;
+    std::vector<StreamModifyRecord> modifiedSnapshotStreams;
     std::vector<AttributeId> changedAttributes;
 };
 
@@ -169,7 +192,7 @@ StreamAllocator::Config MakeAllocatorConfig(StreamAllocator::PrivacyObserver * o
     config.availableSnapshotStreams = {
         { 1,
           ImageCodecEnum::kJpeg,
-          15,
+          30,
           { 320, 240 },
           { 1280, 720 },
           90,
@@ -348,52 +371,102 @@ TEST_F(TestStreamAllocator, SnapshotAllocateCaptureAndDeallocate)
     EXPECT_TRUE(mCluster.GetAllocatedSnapshotStreams().empty());
 }
 
-TEST_F(TestStreamAllocator, AcquireAndReleaseRefCountsWithRollback)
+TEST_F(TestStreamAllocator, KeyFrameIntervalZeroAndAudioReuseMismatch)
 {
+    auto vReq             = MakeVideoAllocReq();
+    vReq.keyFrameInterval = 0; // Spec-valid: no regular key-frames
+    auto vRes             = mTester.Invoke(Commands::VideoStreamAllocate::Id, vReq);
+    ASSERT_TRUE(vRes.IsSuccess());
+
+    Commands::AudioStreamAllocate::Type aReq1;
+    aReq1.streamUsage  = StreamUsageEnum::kLiveView;
+    aReq1.audioCodec   = AudioCodecEnum::kOpus;
+    aReq1.channelCount = 1;
+    aReq1.sampleRate   = 48000;
+    aReq1.bitRate      = 32000;
+    aReq1.bitDepth     = 24;
+    auto aRes1         = mTester.Invoke(Commands::AudioStreamAllocate::Id, aReq1);
+    ASSERT_TRUE(aRes1.IsSuccess());
+    ASSERT_TRUE(aRes1.response.has_value());
+    uint16_t audioId1 = aRes1.response->audioStreamID;
+
+    // Identical audio params reuse the allocated stream.
+    auto aResReuse = mTester.Invoke(Commands::AudioStreamAllocate::Id, aReq1);
+    ASSERT_TRUE(aResReuse.IsSuccess());
+    ASSERT_TRUE(aResReuse.response.has_value());
+    EXPECT_EQ(aResReuse.response->audioStreamID, audioId1);
+
+    // Different audio channelCount must NOT reuse the 1-channel stream; with 1 slot it returns ResourceExhausted.
+    auto aReq2         = aReq1;
+    aReq2.channelCount = 2;
+    EXPECT_EQ(mTester.Invoke(Commands::AudioStreamAllocate::Id, aReq2).GetStatusCode(),
+              ClusterStatusCode(Status::ResourceExhausted));
+
+    // Bitrate exceeding template capability returns DynamicConstraintError.
+    auto aReqTooHigh    = aReq1;
+    aReqTooHigh.bitRate = 128000;
+    EXPECT_EQ(mTester.Invoke(Commands::AudioStreamAllocate::Id, aReqTooHigh).GetStatusCode(),
+              ClusterStatusCode(Status::DynamicConstraintError));
+}
+
+TEST_F(TestStreamAllocator, SnapshotFrameRateBoundsAndModifyNotification)
+{
+    // Slower than template max (15 <= 30) succeeds.
+    Commands::SnapshotStreamAllocate::Type sReq;
+    sReq.imageCodec    = ImageCodecEnum::kJpeg;
+    sReq.maxFrameRate  = 15;
+    sReq.minResolution = { 640, 480 };
+    sReq.maxResolution = { 1280, 720 };
+    sReq.quality       = 80;
+    auto res1          = mTester.Invoke(Commands::SnapshotStreamAllocate::Id, sReq);
+    ASSERT_TRUE(res1.IsSuccess());
+    ASSERT_TRUE(res1.response.has_value());
+
+    // Narrowing maxResolution restarts snapshot stream in MediaControl.
+    auto sReqNarrow          = sReq;
+    sReqNarrow.maxResolution = { 640, 480 };
+    auto res2                = mTester.Invoke(Commands::SnapshotStreamAllocate::Id, sReqNarrow);
+    ASSERT_TRUE(res2.IsSuccess());
+    ASSERT_TRUE(res2.response.has_value());
+    EXPECT_EQ(res2.response->snapshotStreamID, res1.response->snapshotStreamID);
+    EXPECT_EQ(mMediaControl.stoppedSnapshotStreamIds.size(), 1u);
+    EXPECT_EQ(mMediaControl.startedSnapshotStreams.size(), 2u);
+
+    // Requesting faster than template max fails.
+    auto sReqFast         = sReq;
+    sReqFast.maxFrameRate = 45;
+    EXPECT_FALSE(mTester.Invoke(Commands::SnapshotStreamAllocate::Id, sReqFast).IsSuccess());
+
+    // Direct VideoStreamModify / SnapshotStreamModify notify MediaControl.
     auto vRes = mTester.Invoke(Commands::VideoStreamAllocate::Id, MakeVideoAllocReq());
     ASSERT_TRUE(vRes.IsSuccess());
     ASSERT_TRUE(vRes.response.has_value());
-    uint16_t videoId = vRes.response->videoStreamID;
+    EXPECT_EQ(mAllocator.VideoStreamModify(vRes.response->videoStreamID, MakeOptional(true), MakeOptional(false)), Status::Success);
+    ASSERT_EQ(mMediaControl.modifiedVideoStreams.size(), 1u);
+    EXPECT_EQ(mMediaControl.modifiedVideoStreams[0].watermarkEnabled, std::make_optional(true));
+    EXPECT_EQ(mMediaControl.modifiedVideoStreams[0].osdEnabled, std::make_optional(false));
 
-    Commands::AudioStreamAllocate::Type aReq;
-    aReq.streamUsage  = StreamUsageEnum::kLiveView;
-    aReq.audioCodec   = AudioCodecEnum::kOpus;
-    aReq.channelCount = 1;
-    aReq.sampleRate   = 48000;
-    aReq.bitRate      = 32000;
-    aReq.bitDepth     = 24;
-    auto aRes         = mTester.Invoke(Commands::AudioStreamAllocate::Id, aReq);
-    ASSERT_TRUE(aRes.IsSuccess());
-    ASSERT_TRUE(aRes.response.has_value());
-    uint16_t audioId = aRes.response->audioStreamID;
-
-    // Partial failure in AcquireStreams must roll back audio refcount.
-    EXPECT_EQ(mAllocator.AcquireStreams({ audioId }, { 999 }), CHIP_ERROR_NOT_FOUND);
-    EXPECT_EQ(mCluster.GetAllocatedAudioStreams()[0].referenceCount, 0u);
-
-    ASSERT_SUCCESS(mAllocator.AcquireStreams({ audioId }, { videoId }));
-    EXPECT_EQ(mCluster.GetAllocatedAudioStreams()[0].referenceCount, 1u);
-    EXPECT_EQ(mCluster.GetAllocatedVideoStreams()[0].referenceCount, 1u);
-
-    Commands::VideoStreamDeallocate::Type deallocReq;
-    deallocReq.videoStreamID = videoId;
-    EXPECT_EQ(mTester.Invoke(Commands::VideoStreamDeallocate::Id, deallocReq).GetStatusCode(),
-              ClusterStatusCode(Status::InvalidInState));
-
-    ASSERT_SUCCESS(mAllocator.ReleaseStreams({ audioId }, { videoId }));
-    EXPECT_EQ(mCluster.GetAllocatedAudioStreams()[0].referenceCount, 0u);
-    EXPECT_EQ(mCluster.GetAllocatedVideoStreams()[0].referenceCount, 0u);
-    EXPECT_TRUE(mTester.Invoke(Commands::VideoStreamDeallocate::Id, deallocReq).IsSuccess());
+    EXPECT_EQ(mAllocator.SnapshotStreamModify(res1.response->snapshotStreamID, MakeOptional(false), MakeOptional(true)),
+              Status::Success);
+    ASSERT_EQ(mMediaControl.modifiedSnapshotStreams.size(), 1u);
+    EXPECT_EQ(mMediaControl.modifiedSnapshotStreams[0].watermarkEnabled, std::make_optional(false));
+    EXPECT_EQ(mMediaControl.modifiedSnapshotStreams[0].osdEnabled, std::make_optional(true));
 }
 
 TEST_F(TestStreamAllocator, PrivacyObserverAndAttributeForwarding)
 {
-    EXPECT_TRUE(mTester.WriteAttribute(Attributes::SoftLivestreamPrivacyModeEnabled::Id, true).IsSuccess());
+    // Startup loads persisted privacy attributes and notifies observer of initial state.
     EXPECT_EQ(mPrivacyObserver.softLivestreamCount, 1);
+    EXPECT_FALSE(mPrivacyObserver.lastSoftLivestream);
+    EXPECT_EQ(mPrivacyObserver.softRecordingCount, 1);
+    EXPECT_FALSE(mPrivacyObserver.lastSoftRecording);
+
+    EXPECT_TRUE(mTester.WriteAttribute(Attributes::SoftLivestreamPrivacyModeEnabled::Id, true).IsSuccess());
+    EXPECT_EQ(mPrivacyObserver.softLivestreamCount, 2);
     EXPECT_TRUE(mPrivacyObserver.lastSoftLivestream);
 
     EXPECT_TRUE(mTester.WriteAttribute(Attributes::SoftRecordingPrivacyModeEnabled::Id, true).IsSuccess());
-    EXPECT_EQ(mPrivacyObserver.softRecordingCount, 1);
+    EXPECT_EQ(mPrivacyObserver.softRecordingCount, 2);
     EXPECT_TRUE(mPrivacyObserver.lastSoftRecording);
 
     EXPECT_FALSE(mMediaControl.changedAttributes.empty());

@@ -20,6 +20,7 @@
 
 #include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementCluster.h>
 #include <app/clusters/camera-av-stream-management-server/MediaControl.h>
+#include <app/clusters/camera-av-stream-management-server/PrivacyObserver.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
 #include <lib/core/Optional.h>
@@ -35,20 +36,13 @@ namespace CameraAvStreamManagement {
 
 /**
  * SDK implementation of CameraAVStreamManagementDelegate that owns stream capability
- * matching, reusable-stream lookup, resource checks, stream ref-counting, and
- * persistent-stream restoration, delegating media start/stop/capture to MediaControl.
+ * matching, reusable-stream lookup, resource checks, and persistent-stream restoration,
+ * delegating media start/stop/capture to MediaControl.
  */
 class StreamAllocator : public CameraAVStreamManagementDelegate
 {
 public:
-    class PrivacyObserver
-    {
-    public:
-        virtual ~PrivacyObserver() = default;
-        virtual void OnSoftLivestreamPrivacyModeChanged(bool enabled) {}
-        virtual void OnSoftRecordingPrivacyModeChanged(bool enabled) {}
-        virtual void OnHardPrivacyModeChanged(bool enabled) {}
-    };
+    using PrivacyObserver = CameraAvStreamManagement::PrivacyObserver;
 
     struct Config
     {
@@ -96,10 +90,6 @@ public:
     const std::vector<VideoStreamStruct> & GetAllocatedVideoStreams() const override;
     const std::vector<AudioStreamStruct> & GetAllocatedAudioStreams() const override;
 
-    // Transport ref-counting helpers
-    CHIP_ERROR AcquireStreams(const std::vector<uint16_t> & audioStreams, const std::vector<uint16_t> & videoStreams);
-    CHIP_ERROR ReleaseStreams(const std::vector<uint16_t> & audioStreams, const std::vector<uint16_t> & videoStreams);
-
 private:
     struct VideoEntry
     {
@@ -116,16 +106,17 @@ private:
 
     static bool IsVideoStreamCompatible(const VideoStreamStruct & candidate, const VideoStreamStruct & requested);
     static bool IsAudioStreamCompatible(const AudioStreamStruct & candidate, const AudioStreamStruct & requested);
+    static bool IsAudioStreamReusable(const AudioStreamStruct & allocated, const AudioStreamStruct & requested);
     static bool IsSnapshotStreamCompatible(const SnapshotStreamStruct & candidate, const SnapshotStreamAllocateArgs & requested);
 
     CHIP_ERROR AllocateNextSnapshotStreamId(uint16_t & outStreamId) const;
+    void NotifyLoadedPrivacyAttributes();
 
     MediaControl & mMediaControl;
     PrivacyObserver * mPrivacyObserver = nullptr;
     std::vector<VideoEntry> mVideoStreams;
     std::vector<AudioEntry> mAudioStreams;
     std::vector<SnapshotStreamStruct> mSnapshotTemplates;
-    std::vector<SnapshotStreamStruct> mAllocatedSnapshots;
 };
 
 } // namespace CameraAvStreamManagement

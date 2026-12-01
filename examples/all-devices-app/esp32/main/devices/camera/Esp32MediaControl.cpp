@@ -38,14 +38,17 @@ extern "C" {
 #include "esp_jpeg_enc.h"
 #include "esp_timer.h"
 #include "esp_video_device.h"
+#include "esp_video_ioctl.h"
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <linux/videodev2.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 namespace chip::app {
@@ -59,6 +62,11 @@ constexpr uint32_t kVideoTaskStackSize = 20480;
 constexpr UBaseType_t kVideoTaskPrio   = 3;
 constexpr BaseType_t kVideoTaskCore    = 1;
 constexpr uint8_t kFallbackJpegQuality = 30;
+constexpr uint8_t kMinJpegQuality      = 10;
+constexpr uint8_t kMaxJpegQuality      = 95;
+constexpr uint32_t kMinVideoBitrateBps = 32000;
+constexpr uint8_t kMaxH264Gop          = 250;
+constexpr suseconds_t kDqbufTimeoutUs  = 500000;
 
 struct V4l2DeviceSession
 {
@@ -105,6 +113,15 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
         return CHIP_ERROR_INTERNAL;
     }
     session.fd = fd;
+
+    // Bound VIDIOC_DQBUF wait time so StopVideoStream cannot block forever on a stalled sensor.
+    struct timeval dqbufTimeout = {};
+    dqbufTimeout.tv_sec         = 0;
+    dqbufTimeout.tv_usec        = kDqbufTimeoutUs;
+    if (ioctl(fd, VIDIOC_S_DQBUF_TIMEOUT, &dqbufTimeout) != 0)
+    {
+        ChipLogError(Camera, "Esp32MediaControl: VIDIOC_S_DQBUF_TIMEOUT failed: errno=%d", errno);
+    }
 
     struct v4l2_format fmt  = {};
     fmt.type                = V4L2_BUF_TYPE_VIDEO_CAPTURE;
@@ -198,6 +215,7 @@ Esp32MediaControl::~Esp32MediaControl()
         heap_caps_free(mLatestYuyvFrame);
         mLatestYuyvFrame = nullptr;
         mLatestYuyvValid = false;
+        mLatestYuyvValidAtomic.store(false, std::memory_order_release);
     }
 }
 
@@ -217,7 +235,14 @@ void Esp32MediaControl::RefreshPrivacyState()
 
     bool blocked = mAvsmCluster->GetHardPrivacyModeOn() || mAvsmCluster->GetSoftLivestreamPrivacyModeEnabled();
     bool prev    = mPrivacyBlocked.exchange(blocked, std::memory_order_acq_rel);
-    if (prev && !blocked)
+    if (blocked)
+    {
+        std::lock_guard<std::mutex> cacheLock(mFrameCacheMutex);
+        mLatestYuyvValid = false;
+        mLatestYuyvValidAtomic.store(false, std::memory_order_release);
+        mFrameCacheCv.notify_all();
+    }
+    else if (prev)
     {
         RequestKeyframe();
     }
@@ -255,6 +280,22 @@ void Esp32MediaControl::DispatchVideoFrame(uint32_t ptsMs, const uint8_t * data,
     }
 }
 
+uint8_t Esp32MediaControl::ResolveSnapshotQuality(std::optional<uint16_t> streamId)
+{
+    if (streamId.has_value())
+    {
+        std::lock_guard<std::mutex> lock(mStreamMutex);
+        for (const auto & stream : mActiveSnapshotStreams)
+        {
+            if (stream.id == *streamId)
+            {
+                return stream.quality;
+            }
+        }
+    }
+    return CONFIG_ALL_DEVICES_CAMERA_JPEG_QUALITY;
+}
+
 CHIP_ERROR Esp32MediaControl::EnsureCameraBspStartedLocked()
 {
     if (mCameraBspStarted)
@@ -281,7 +322,30 @@ CHIP_ERROR Esp32MediaControl::StartVideoStream(const VideoStreamStruct & stream)
 {
     std::lock_guard<std::mutex> lock(mStreamMutex);
 
-    if (std::find(mActiveVideoStreams.begin(), mActiveVideoStreams.end(), stream.videoStreamID) == mActiveVideoStreams.end())
+    const uint16_t maxFps     = std::clamp<uint16_t>(stream.maxFrameRate, 1, kSensorFps);
+    const uint16_t minFps     = std::clamp<uint16_t>(stream.minFrameRate, 1, maxFps);
+    const uint8_t targetFps   = static_cast<uint8_t>(std::clamp<uint16_t>(kTargetFps, minFps, maxFps));
+    const uint32_t maxBitrate = std::max<uint32_t>(stream.minBitRate, stream.maxBitRate);
+    const uint32_t targetRate =
+        std::max<uint32_t>(kMinVideoBitrateBps, std::clamp<uint32_t>(kTargetBitrate, stream.minBitRate, maxBitrate));
+
+    // esp_h264_enc_sw_new() requires gop > 0; map keyFrameInterval == 0 (no periodic keyframes)
+    // to the largest uint8_t-safe GOP supported by OpenH264.
+    uint8_t normalGop = kMaxH264Gop;
+    if (stream.keyFrameInterval > 0)
+    {
+        const uint32_t gopFrames = (static_cast<uint32_t>(stream.keyFrameInterval) * targetFps + 500) / 1000;
+        normalGop                = static_cast<uint8_t>(std::clamp<uint32_t>(gopFrames, 1, kMaxH264Gop));
+    }
+
+    mConfigFps.store(targetFps, std::memory_order_release);
+    mConfigGop.store(normalGop, std::memory_order_release);
+    mConfigBitrate.store(targetRate, std::memory_order_release);
+    mConfigDirty.store(true, std::memory_order_release);
+
+    const bool inserted =
+        (std::find(mActiveVideoStreams.begin(), mActiveVideoStreams.end(), stream.videoStreamID) == mActiveVideoStreams.end());
+    if (inserted)
     {
         mActiveVideoStreams.push_back(stream.videoStreamID);
     }
@@ -289,13 +353,23 @@ CHIP_ERROR Esp32MediaControl::StartVideoStream(const VideoStreamStruct & stream)
     CHIP_ERROR err = EnsureCaptureStartedLocked();
     if (err != CHIP_NO_ERROR)
     {
-        mActiveVideoStreams.erase(std::remove(mActiveVideoStreams.begin(), mActiveVideoStreams.end(), stream.videoStreamID),
-                                  mActiveVideoStreams.end());
+        if (inserted)
+        {
+            mActiveVideoStreams.erase(std::remove(mActiveVideoStreams.begin(), mActiveVideoStreams.end(), stream.videoStreamID),
+                                      mActiveVideoStreams.end());
+        }
         return err;
     }
 
+    mActiveVideoFps.store(targetFps, std::memory_order_release);
+    if (mAvsmCluster != nullptr)
+    {
+        LogErrorOnFailure(mAvsmCluster->SetCurrentFrameRate(targetFps));
+    }
+
     RequestKeyframe();
-    ChipLogProgress(Camera, "Esp32MediaControl: Started video stream %u", stream.videoStreamID);
+    ChipLogProgress(Camera, "Esp32MediaControl: Started video stream %u (%u fps, %lu bps, gop %u)", stream.videoStreamID,
+                    targetFps, static_cast<unsigned long>(targetRate), normalGop);
     return CHIP_NO_ERROR;
 }
 
@@ -308,6 +382,11 @@ CHIP_ERROR Esp32MediaControl::StopVideoStream(uint16_t streamId)
     if (mActiveVideoStreams.empty())
     {
         StopCaptureTaskLocked();
+        mActiveVideoFps.store(kTargetFps, std::memory_order_release);
+        if (mAvsmCluster != nullptr)
+        {
+            LogErrorOnFailure(mAvsmCluster->SetCurrentFrameRate(0));
+        }
     }
 
     ChipLogProgress(Camera, "Esp32MediaControl: Stopped video stream %u", streamId);
@@ -327,19 +406,26 @@ CHIP_ERROR Esp32MediaControl::StopAudioStream(uint16_t streamId)
 CHIP_ERROR Esp32MediaControl::StartSnapshotStream(const SnapshotStreamStruct & stream)
 {
     std::lock_guard<std::mutex> lock(mStreamMutex);
-    if (std::find(mActiveSnapshotStreams.begin(), mActiveSnapshotStreams.end(), stream.snapshotStreamID) ==
-        mActiveSnapshotStreams.end())
+    const uint8_t quality = std::clamp<uint8_t>(stream.quality, kMinJpegQuality, kMaxJpegQuality);
+    for (auto & existing : mActiveSnapshotStreams)
     {
-        mActiveSnapshotStreams.push_back(stream.snapshotStreamID);
+        if (existing.id == stream.snapshotStreamID)
+        {
+            existing.quality = quality;
+            return CHIP_NO_ERROR;
+        }
     }
+    mActiveSnapshotStreams.push_back(ActiveSnapshotStream{ .id = stream.snapshotStreamID, .quality = quality });
     return CHIP_NO_ERROR;
 }
 
 CHIP_ERROR Esp32MediaControl::StopSnapshotStream(uint16_t streamId)
 {
     std::lock_guard<std::mutex> lock(mStreamMutex);
-    mActiveSnapshotStreams.erase(std::remove(mActiveSnapshotStreams.begin(), mActiveSnapshotStreams.end(), streamId),
-                                 mActiveSnapshotStreams.end());
+    mActiveSnapshotStreams.erase(
+        std::remove_if(mActiveSnapshotStreams.begin(), mActiveSnapshotStreams.end(),
+                       [streamId](const ActiveSnapshotStream & s) { return s.id == streamId; }),
+        mActiveSnapshotStreams.end());
     return CHIP_NO_ERROR;
 }
 
@@ -371,19 +457,20 @@ CHIP_ERROR Esp32MediaControl::EnsureCaptureStartedLocked()
             VerifyOrReturnError(mLatestYuyvFrame != nullptr, CHIP_ERROR_NO_MEMORY);
         }
         mLatestYuyvValid = false;
+        mLatestYuyvValidAtomic.store(false, std::memory_order_release);
     }
 
-    mCaptureDoneSem = xSemaphoreCreateBinary();
-    VerifyOrReturnError(mCaptureDoneSem != nullptr, CHIP_ERROR_NO_MEMORY);
-
+    mCaptureInitSem   = xSemaphoreCreateBinary();
+    mCaptureDoneSem   = xSemaphoreCreateBinary();
     mCaptureTaskStack = static_cast<StackType_t *>(heap_caps_malloc(kVideoTaskStackSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     mCaptureTaskTcb   = static_cast<StaticTask_t *>(heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    if (mCaptureTaskStack == nullptr || mCaptureTaskTcb == nullptr)
+    if (mCaptureInitSem == nullptr || mCaptureDoneSem == nullptr || mCaptureTaskStack == nullptr || mCaptureTaskTcb == nullptr)
     {
         StopCaptureTaskLocked();
         return CHIP_ERROR_NO_MEMORY;
     }
 
+    mCaptureInitError = CHIP_ERROR_INTERNAL;
     mCaptureRunning.store(true, std::memory_order_release);
     mCaptureTaskHandle = xTaskCreateStaticPinnedToCore(CaptureTaskEntry, "cam_h264", kVideoTaskStackSize / sizeof(StackType_t),
                                                        this, kVideoTaskPrio, mCaptureTaskStack, mCaptureTaskTcb, kVideoTaskCore);
@@ -394,6 +481,15 @@ CHIP_ERROR Esp32MediaControl::EnsureCaptureStartedLocked()
         return CHIP_ERROR_NO_MEMORY;
     }
 
+    // Wait for V4L2, PSRAM buffers, and OpenH264 setup so startup failures propagate to StartVideoStream.
+    xSemaphoreTake(mCaptureInitSem, portMAX_DELAY);
+    if (mCaptureInitError != CHIP_NO_ERROR)
+    {
+        CHIP_ERROR initErr = mCaptureInitError;
+        StopCaptureTaskLocked();
+        return initErr;
+    }
+
     return CHIP_NO_ERROR;
 }
 
@@ -402,13 +498,30 @@ void Esp32MediaControl::StopCaptureTaskLocked()
     if (mCaptureTaskHandle != nullptr)
     {
         mCaptureRunning.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> cacheLock(mFrameCacheMutex);
+            mFrameCacheCv.notify_all();
+        }
         if (mCaptureDoneSem != nullptr)
         {
             xSemaphoreTake(mCaptureDoneSem, portMAX_DELAY);
         }
+        // Wait until the worker suspends itself and Core 1 switches off its static stack
+        // before deleting the task and freeing its stack/TCB memory.
+        while (eTaskGetState(mCaptureTaskHandle) != eSuspended)
+        {
+            vTaskDelay(1);
+        }
+        vTaskDelay(1);
+        vTaskDelete(mCaptureTaskHandle);
         mCaptureTaskHandle = nullptr;
     }
 
+    if (mCaptureInitSem != nullptr)
+    {
+        vSemaphoreDelete(mCaptureInitSem);
+        mCaptureInitSem = nullptr;
+    }
     if (mCaptureDoneSem != nullptr)
     {
         vSemaphoreDelete(mCaptureDoneSem);
@@ -427,6 +540,8 @@ void Esp32MediaControl::StopCaptureTaskLocked()
 
     std::lock_guard<std::mutex> cacheLock(mFrameCacheMutex);
     mLatestYuyvValid = false;
+    mLatestYuyvValidAtomic.store(false, std::memory_order_release);
+    mFrameCacheCv.notify_all();
 }
 
 void Esp32MediaControl::CaptureTaskEntry(void * arg)
@@ -464,21 +579,29 @@ void Esp32MediaControl::RunCaptureLoop()
         v4l2.Close();
     };
 
+    auto failInitAndPark = [&](CHIP_ERROR err) {
+        cleanup();
+        mCaptureInitError = err;
+        mCaptureRunning.store(false, std::memory_order_release);
+        xSemaphoreGive(mCaptureInitSem);
+        xSemaphoreGive(mCaptureDoneSem);
+        vTaskSuspend(nullptr);
+    };
+
     rawYuyvBuf = static_cast<uint8_t *>(esp_h264_aligned_malloc(16, 1, kYuyvFrameBytes, &rawYuyvBufSize, ESP_H264_MEM_SPIRAM));
     encodedBuf = static_cast<uint8_t *>(esp_h264_aligned_malloc(16, 1, kYuyvFrameBytes, &encodedBufSize, ESP_H264_MEM_SPIRAM));
     if (rawYuyvBuf == nullptr || encodedBuf == nullptr)
     {
         ChipLogError(Camera, "Esp32MediaControl: Failed to allocate PSRAM video buffers");
-        cleanup();
-        mCaptureRunning.store(false, std::memory_order_release);
-        xSemaphoreGive(mCaptureDoneSem);
-        vTaskDelete(nullptr);
+        failInitAndPark(CHIP_ERROR_NO_MEMORY);
         return;
     }
 
-    const uint8_t targetFps  = static_cast<uint8_t>(std::max<int>(1, kTargetFps));
-    const uint8_t normalGop  = static_cast<uint8_t>(std::min<int>(250, std::max<int>(2, targetFps * 2)));
-    const int64_t intervalUs = 1000000LL / targetFps;
+    mConfigDirty.store(false, std::memory_order_release);
+    uint8_t targetFps      = std::max<uint8_t>(1, mConfigFps.load(std::memory_order_acquire));
+    uint8_t normalGop      = std::clamp<uint8_t>(mConfigGop.load(std::memory_order_acquire), 1, kMaxH264Gop);
+    uint32_t targetBitrate = std::max<uint32_t>(kMinVideoBitrateBps, mConfigBitrate.load(std::memory_order_acquire));
+    int64_t intervalUs     = 1000000LL / targetFps;
 
     esp_h264_enc_cfg_sw_t encCfg = {};
     encCfg.pic_type              = ESP_H264_RAW_FMT_YUYV;
@@ -486,7 +609,7 @@ void Esp32MediaControl::RunCaptureLoop()
     encCfg.fps                   = targetFps;
     encCfg.res.width             = kVideoWidth;
     encCfg.res.height            = kVideoHeight;
-    encCfg.rc.bitrate            = kTargetBitrate;
+    encCfg.rc.bitrate            = targetBitrate;
     encCfg.rc.qp_min             = 20;
     encCfg.rc.qp_max             = 40;
 
@@ -494,24 +617,22 @@ void Esp32MediaControl::RunCaptureLoop()
         esp_h264_enc_sw_get_param_hd(encoder, &prm) != ESP_H264_ERR_OK || esp_h264_enc_open(encoder) != ESP_H264_ERR_OK)
     {
         ChipLogError(Camera, "Esp32MediaControl: Failed to open H.264 SW encoder");
-        cleanup();
-        mCaptureRunning.store(false, std::memory_order_release);
-        xSemaphoreGive(mCaptureDoneSem);
-        vTaskDelete(nullptr);
+        failInitAndPark(CHIP_ERROR_INTERNAL);
         return;
     }
 
     {
         std::lock_guard<std::mutex> camLock(mCameraMutex);
-        if (OpenV4l2YuyvDevice(v4l2, GetCameraDevicePath()) != CHIP_NO_ERROR)
+        CHIP_ERROR v4l2Err = OpenV4l2YuyvDevice(v4l2, GetCameraDevicePath());
+        if (v4l2Err != CHIP_NO_ERROR)
         {
-            cleanup();
-            mCaptureRunning.store(false, std::memory_order_release);
-            xSemaphoreGive(mCaptureDoneSem);
-            vTaskDelete(nullptr);
+            failInitAndPark(v4l2Err);
             return;
         }
     }
+
+    mCaptureInitError = CHIP_NO_ERROR;
+    xSemaphoreGive(mCaptureInitSem);
 
     int64_t nextEncodeUs = esp_timer_get_time();
     bool forcedIdrGop    = false;
@@ -523,15 +644,23 @@ void Esp32MediaControl::RunCaptureLoop()
         buf.memory             = V4L2_MEMORY_MMAP;
         if (ioctl(v4l2.fd, VIDIOC_DQBUF, &buf) != 0)
         {
+            if (!mCaptureRunning.load(std::memory_order_acquire))
+            {
+                break;
+            }
             vTaskDelay(std::max<TickType_t>(1, pdMS_TO_TICKS(10)));
             continue;
         }
 
-        const bool frameOk      = (buf.flags & V4L2_BUF_FLAG_DONE) != 0 && buf.bytesused >= kYuyvFrameBytes;
-        const int64_t nowUs     = esp_timer_get_time();
-        const bool shouldEncode = frameOk && (nowUs >= nextEncodeUs);
+        const bool frameOk        = (buf.flags & V4L2_BUF_FLAG_DONE) != 0 && buf.bytesused >= kYuyvFrameBytes;
+        const bool privacyBlocked = mPrivacyBlocked.load(std::memory_order_acquire);
+        const int64_t nowUs       = esp_timer_get_time();
+        const bool shouldEncode   = frameOk && !privacyBlocked && (nowUs >= nextEncodeUs);
+        const bool needCache =
+            frameOk && !privacyBlocked &&
+            (!mLatestYuyvValidAtomic.load(std::memory_order_acquire) || mSnapshotWaiters.load(std::memory_order_acquire) > 0);
 
-        if (shouldEncode)
+        if (shouldEncode || needCache)
         {
             memcpy(rawYuyvBuf, v4l2.buffers[buf.index], kYuyvFrameBytes);
         }
@@ -539,26 +668,46 @@ void Esp32MediaControl::RunCaptureLoop()
         // Return the MMAP buffer immediately so the DVP DMA does not stall during SW encode.
         ioctl(v4l2.fd, VIDIOC_QBUF, &buf);
 
+        if (!frameOk || privacyBlocked)
+        {
+            continue;
+        }
+
+        if (shouldEncode || needCache)
+        {
+            std::lock_guard<std::mutex> cacheLock(mFrameCacheMutex);
+            if (mLatestYuyvFrame != nullptr && !mPrivacyBlocked.load(std::memory_order_acquire))
+            {
+                memcpy(mLatestYuyvFrame, rawYuyvBuf, kYuyvFrameBytes);
+                mLatestYuyvValid = true;
+                mLatestYuyvValidAtomic.store(true, std::memory_order_release);
+                mFrameCacheCv.notify_all();
+            }
+        }
+
         if (!shouldEncode)
         {
             continue;
         }
 
-        nextEncodeUs = std::max(nextEncodeUs + intervalUs, nowUs);
-
-        if (mPrivacyBlocked.load(std::memory_order_acquire))
+        if (mConfigDirty.exchange(false, std::memory_order_acq_rel))
         {
-            continue;
-        }
-
-        {
-            std::lock_guard<std::mutex> cacheLock(mFrameCacheMutex);
-            if (mLatestYuyvFrame != nullptr)
+            targetFps     = std::max<uint8_t>(1, mConfigFps.load(std::memory_order_acquire));
+            normalGop     = std::clamp<uint8_t>(mConfigGop.load(std::memory_order_acquire), 1, kMaxH264Gop);
+            targetBitrate = std::max<uint32_t>(kMinVideoBitrateBps, mConfigBitrate.load(std::memory_order_acquire));
+            intervalUs    = 1000000LL / targetFps;
+            if (prm != nullptr)
             {
-                memcpy(mLatestYuyvFrame, rawYuyvBuf, kYuyvFrameBytes);
-                mLatestYuyvValid = true;
+                esp_h264_enc_set_fps(prm, targetFps);
+                esp_h264_enc_set_bitrate(prm, targetBitrate);
+                if (!forcedIdrGop)
+                {
+                    esp_h264_enc_set_gop(prm, normalGop);
+                }
             }
         }
+
+        nextEncodeUs = std::max(nextEncodeUs + intervalUs, nowUs);
 
         {
             std::lock_guard<std::mutex> sinksLock(mSinksMutex);
@@ -601,6 +750,12 @@ void Esp32MediaControl::RunCaptureLoop()
         {
             ChipLogError(Camera, "Esp32MediaControl: H.264 encode failed: %d", static_cast<int>(encErr));
         }
+
+        // Yield one tick when SW encoding falls behind target FPS so Core 1 IDLE does not starve.
+        if (esp_timer_get_time() >= nextEncodeUs)
+        {
+            vTaskDelay(1);
+        }
     }
 
     {
@@ -609,21 +764,36 @@ void Esp32MediaControl::RunCaptureLoop()
     }
 
     xSemaphoreGive(mCaptureDoneSem);
-    vTaskDelete(nullptr);
+    vTaskSuspend(nullptr);
 }
 
 CHIP_ERROR Esp32MediaControl::CaptureSingleYuyvFrame(uint8_t * destBuf, size_t destSize)
 {
     VerifyOrReturnError(destBuf != nullptr && destSize >= kYuyvFrameBytes, CHIP_ERROR_INVALID_ARGUMENT);
 
-    // If the capture loop is actively pumping frames, reuse the latest YUYV frame instead of
-    // opening a second handle on /dev/video2.
+    // When the capture loop is active it owns /dev/video2 exclusively; wait for its cached frame
+    // rather than opening a second handle on the V4L2 device.
     {
-        std::lock_guard<std::mutex> cacheLock(mFrameCacheMutex);
-        if (mCaptureRunning.load(std::memory_order_acquire) && mLatestYuyvValid && mLatestYuyvFrame != nullptr)
+        std::unique_lock<std::mutex> cacheLock(mFrameCacheMutex);
+        if (mCaptureRunning.load(std::memory_order_acquire))
         {
-            memcpy(destBuf, mLatestYuyvFrame, kYuyvFrameBytes);
-            return CHIP_NO_ERROR;
+            mSnapshotWaiters.fetch_add(1, std::memory_order_acq_rel);
+            const bool ready = mFrameCacheCv.wait_for(cacheLock, std::chrono::milliseconds(1000), [&]() {
+                return !mCaptureRunning.load(std::memory_order_acquire) || (mLatestYuyvValid && mLatestYuyvFrame != nullptr) ||
+                    mPrivacyBlocked.load(std::memory_order_acquire);
+            });
+            mSnapshotWaiters.fetch_sub(1, std::memory_order_acq_rel);
+
+            if (mPrivacyBlocked.load(std::memory_order_acquire))
+            {
+                return CHIP_ERROR_INCORRECT_STATE;
+            }
+            if (mCaptureRunning.load(std::memory_order_acquire))
+            {
+                VerifyOrReturnError(ready && mLatestYuyvValid && mLatestYuyvFrame != nullptr, CHIP_ERROR_TIMEOUT);
+                memcpy(destBuf, mLatestYuyvFrame, kYuyvFrameBytes);
+                return CHIP_NO_ERROR;
+            }
         }
     }
 
@@ -695,7 +865,7 @@ CHIP_ERROR Esp32MediaControl::CaptureSnapshot(std::optional<uint16_t> streamId, 
     cfg.height              = kVideoHeight;
     cfg.src_type            = JPEG_PIXEL_FORMAT_YCbYCr;
     cfg.subsampling         = JPEG_SUBSAMPLE_420;
-    cfg.quality             = CONFIG_ALL_DEVICES_CAMERA_JPEG_QUALITY;
+    cfg.quality             = ResolveSnapshotQuality(streamId);
     cfg.rotate              = JPEG_ROTATE_0D;
     cfg.task_enable         = false;
     jpeg_enc_handle_t enc   = nullptr;
@@ -731,7 +901,7 @@ CHIP_ERROR Esp32MediaControl::CaptureSnapshot(std::optional<uint16_t> streamId, 
     outSnapshot.imageCodec = ImageCodecEnum::kJpeg;
     heap_caps_free(jpegOut);
 
-    ChipLogProgress(Camera, "Esp32MediaControl: Captured JPEG snapshot (%d bytes)", jpegBytes);
+    ChipLogProgress(Camera, "Esp32MediaControl: Captured JPEG snapshot (%d bytes, q=%u)", jpegBytes, cfg.quality);
     return CHIP_NO_ERROR;
 }
 

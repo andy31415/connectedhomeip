@@ -26,6 +26,7 @@
 #include <clusters/PowerSource/Enums.h>
 #include <data-model-providers/codedriven/CodeDrivenDataModelProvider.h>
 #include <device/types/root-node/RootNode.h>
+#include <devices/Types.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
 #include <lib/support/Span.h>
@@ -33,11 +34,8 @@
 namespace chip {
 namespace app {
 
-/// Feature policy that adds a wired Power Source cluster to the root endpoint.
-///
-/// Advertises wired mains/DC power for the root node without adding an extra
-/// device type or client cluster. When `Context::enabled` is false,
-/// registration is a no-op so compositions can opt in at runtime.
+/// Feature policy that adds a wired Power Source cluster and the `PowerSource`
+/// (`0x0011`) device type to the root endpoint when `Context::enabled` is true.
 class PowerSourceFeature
 {
 public:
@@ -56,7 +54,7 @@ public:
 
     explicit PowerSourceFeature(const Context & context) : mContext(context) {}
 
-    static constexpr std::array<DataModel::DeviceTypeEntry, 0> kExtraDeviceTypes{};
+    static constexpr std::array<DataModel::DeviceTypeEntry, 1> kExtraDeviceTypes{ Device::Type::kPowerSource };
     static constexpr std::array<ClusterId, 0> kExtraClientClusters{};
 
     CHIP_ERROR RegisterFeatureClusters(EndpointId endpointId, CodeDrivenDataModelProvider & provider,

@@ -25,10 +25,12 @@
 #include <app/clusters/time-synchronization-server/TimeSynchronizationCluster.h>
 #include <app/clusters/time-synchronization-server/time-synchronization-delegate.h>
 #include <app/server-cluster/ServerClusterInterfaceRegistry.h>
+#include <clusters/TimeSynchronization/ClusterId.h>
 #include <data-model-providers/codedriven/CodeDrivenDataModelProvider.h>
 #include <device/types/root-node/RootNode.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
+#include <lib/support/Span.h>
 
 namespace chip {
 namespace app {
@@ -36,24 +38,59 @@ namespace app {
 /// Feature policy that adds the Time Synchronization cluster to the root endpoint.
 ///
 /// Uses `Context::delegate` when non-null, falling back to an owned
-/// `DefaultTimeSyncDelegate`. `Feature::kTimeSyncClient` is gated on
-/// `TIME_SYNC_ENABLE_TSC_FEATURE` for platforms that disable `ReadClient`.
-/// When `Context::enabled` is false, registration is a no-op.
+/// `DefaultTimeSyncDelegate`. `Feature::kTimeSyncClient` is only honored when
+/// `TIME_SYNC_ENABLE_TSC_FEATURE` is enabled, in which case the `TimeSynchronization`
+/// client cluster (`0x0038`) is also advertised on Endpoint 0.
 class TimeSynchronizationFeature
 {
 public:
+    static BitFlags<Clusters::TimeSynchronization::Feature> DefaultFeatures()
+    {
+        BitFlags<Clusters::TimeSynchronization::Feature> features;
+        features.Set(Clusters::TimeSynchronization::Feature::kTimeZone);
+        features.Set(Clusters::TimeSynchronization::Feature::kNTPClient);
+#if TIME_SYNC_ENABLE_TSC_FEATURE
+        features.Set(Clusters::TimeSynchronization::Feature::kTimeSyncClient);
+#endif // TIME_SYNC_ENABLE_TSC_FEATURE
+        return features;
+    }
+
+    static Clusters::TimeSynchronizationCluster::OptionalAttributeSet DefaultOptionalAttributes()
+    {
+        Clusters::TimeSynchronizationCluster::OptionalAttributeSet attrs;
+        attrs.Set<Clusters::TimeSynchronization::Attributes::TimeSource::Id>();
+        return attrs;
+    }
+
     struct Context
     {
         bool enabled = true;
         CASESessionManager & caseSessionManager;
         InteractionModelEngine & interactionModelEngine;
-        Clusters::TimeSynchronization::Delegate * delegate = nullptr;
+        Clusters::TimeSynchronization::Delegate * delegate                                     = nullptr;
+        BitFlags<Clusters::TimeSynchronization::Feature> features                              = DefaultFeatures();
+        Clusters::TimeSynchronizationCluster::OptionalAttributeSet optionalAttributes          = DefaultOptionalAttributes();
     };
 
     explicit TimeSynchronizationFeature(const Context & context) : mContext(context) {}
 
     static constexpr std::array<DataModel::DeviceTypeEntry, 0> kExtraDeviceTypes{};
+#if TIME_SYNC_ENABLE_TSC_FEATURE
+    static constexpr std::array<ClusterId, 1> kExtraClientClusters{ Clusters::TimeSynchronization::Id };
+#else
     static constexpr std::array<ClusterId, 0> kExtraClientClusters{};
+#endif // TIME_SYNC_ENABLE_TSC_FEATURE
+
+    Span<const ClusterId> ExtraClientClusters() const
+    {
+#if TIME_SYNC_ENABLE_TSC_FEATURE
+        if (mContext.enabled && mContext.features.Has(Clusters::TimeSynchronization::Feature::kTimeSyncClient))
+        {
+            return Span<const ClusterId>(kExtraClientClusters.data(), kExtraClientClusters.size());
+        }
+#endif // TIME_SYNC_ENABLE_TSC_FEATURE
+        return {};
+    }
 
     CHIP_ERROR RegisterFeatureClusters(EndpointId endpointId, CodeDrivenDataModelProvider & provider,
                                        RootNode::Context & rootContext,

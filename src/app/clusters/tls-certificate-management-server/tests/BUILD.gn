@@ -22,7 +22,10 @@ import("${chip_root}/build/chip/fuzz_test.gni")
 chip_test_suite("tests") {
   output_name = "libTestTLSCertificateManagementCluster"
 
-  test_sources = [ "TestTLSCertificateManagementCluster.cpp" ]
+  test_sources = [
+    "TestDefaultTLSCertificateManagementDelegate.cpp",
+    "TestTLSCertificateManagementCluster.cpp",
+  ]
 
   cflags = [ "-Wconversion" ]
 

@@ -17,6 +17,7 @@
  */
 #pragma once
 
+#include <device/capabilities/camera-av-stream-management/impl/LoggingAVStreamManagementDelegate.h>
 #include <device/types/camera/Camera.h>
 
 #include <cstdint>
@@ -27,9 +28,9 @@ namespace app {
 
 /**
  * @brief Logging implementation of Camera with in-memory AV stream allocation,
- *        dummy JPEG snapshot capture, and a clean stub WebRTCTransportProvider delegate.
+ *        dummy JPEG snapshot capture, and a stub WebRTCTransportProvider delegate.
  */
-class LoggingCamera : private Clusters::CameraAvStreamManagement::CameraAVStreamManagementDelegate,
+class LoggingCamera : private LoggingAVStreamManagementDelegate,
                       private Clusters::WebRTCTransportProvider::Delegate,
                       public Camera
 {
@@ -45,34 +46,6 @@ public:
     ~LoggingCamera() override = default;
 
 private:
-    // CameraAVStreamManagementDelegate
-    Protocols::InteractionModel::Status
-    VideoStreamAllocate(const Clusters::CameraAvStreamManagement::VideoStreamStruct & allocateArgs,
-                        uint16_t & outStreamID) override;
-    void OnVideoStreamAllocated(const Clusters::CameraAvStreamManagement::VideoStreamStruct & allocatedStream,
-                                Clusters::CameraAvStreamManagement::StreamAllocationAction action) override;
-    Protocols::InteractionModel::Status VideoStreamModify(uint16_t streamID, Optional<bool> waterMarkEnabled,
-                                                          Optional<bool> osdEnabled) override;
-    Protocols::InteractionModel::Status VideoStreamDeallocate(uint16_t streamID) override;
-    Protocols::InteractionModel::Status
-    AudioStreamAllocate(const Clusters::CameraAvStreamManagement::AudioStreamStruct & allocateArgs,
-                        uint16_t & outStreamID) override;
-    Protocols::InteractionModel::Status AudioStreamDeallocate(uint16_t streamID) override;
-    Protocols::InteractionModel::Status SnapshotStreamAllocate(const SnapshotStreamAllocateArgs & allocateArgs,
-                                                               uint16_t & outStreamID) override;
-    Protocols::InteractionModel::Status SnapshotStreamModify(uint16_t streamID, Optional<bool> waterMarkEnabled,
-                                                             Optional<bool> osdEnabled) override;
-    Protocols::InteractionModel::Status SnapshotStreamDeallocate(uint16_t streamID) override;
-    void OnStreamUsagePrioritiesChanged() override;
-    void OnAttributeChanged(AttributeId attributeId) override;
-    Protocols::InteractionModel::Status
-    CaptureSnapshot(const DataModel::Nullable<uint16_t> streamID,
-                    const Clusters::CameraAvStreamManagement::VideoResolutionStruct & resolution,
-                    Clusters::CameraAvStreamManagement::ImageSnapshot & outImageSnapshot) override;
-    CHIP_ERROR PersistentAttributesLoadedCallback() override;
-    const std::vector<Clusters::CameraAvStreamManagement::VideoStreamStruct> & GetAllocatedVideoStreams() const override;
-    const std::vector<Clusters::CameraAvStreamManagement::AudioStreamStruct> & GetAllocatedAudioStreams() const override;
-
     // WebRTCTransportProvider::Delegate (stub until WebRTC transport is wired)
     CHIP_ERROR HandleSolicitOffer(const OfferRequestArgs & args,
                                   Clusters::WebRTCTransportProvider::WebRTCSessionStruct & outSession,
@@ -98,10 +71,6 @@ private:
     bool HasAllocatedAudioStreams() override;
     CHIP_ERROR ValidateSFrameConfig(uint16_t cipherSuite, size_t baseKeyLength) override;
     CHIP_ERROR IsUTCTimeNull(bool & isNull) override;
-
-    uint16_t mNextVideoStreamId    = 1;
-    uint16_t mNextAudioStreamId    = 1;
-    uint16_t mNextSnapshotStreamId = 1;
 };
 
 } // namespace app

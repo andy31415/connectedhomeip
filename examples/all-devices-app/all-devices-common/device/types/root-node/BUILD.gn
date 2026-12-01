@@ -122,13 +122,12 @@ source_set("time-sync") {
   public_deps = [
     ":root-node",
     "${chip_root}/src/app/clusters/time-synchronization-server",
+    "${chip_root}/zzz_generated/app-common/clusters/TimeSynchronization:ids",
   ]
 }
 
 source_set("tls") {
   sources = [
-    "features/CodeDrivenTlsDelegates.cpp",
-    "features/CodeDrivenTlsDelegates.h",
     "features/TlsFeature.cpp",
     "features/TlsFeature.h",
   ]
@@ -138,10 +137,6 @@ source_set("tls") {
     "${chip_root}/src/app/clusters/tls-certificate-management-server",
     "${chip_root}/src/app/clusters/tls-certificate-management-server:certificate-table",
     "${chip_root}/src/app/clusters/tls-client-management-server",
-    "${chip_root}/src/app/storage:fabric-table",
-    "${chip_root}/src/crypto",
-    "${chip_root}/zzz_generated/app-common/clusters/TlsCertificateManagement",
-    "${chip_root}/zzz_generated/app-common/clusters/TlsClientManagement",
   ]
 }
 

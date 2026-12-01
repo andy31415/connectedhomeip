@@ -25,8 +25,8 @@ source_set("camera") {
     "${chip_root}/examples/all-devices-app/all-devices-common/device/api:single-endpoint-device",
     "${chip_root}/src/app/clusters/camera-av-stream-management-server",
     "${chip_root}/src/app/clusters/webrtc-transport-provider-server",
+    "${chip_root}/src/credentials",
     "${chip_root}/src/data-model-providers/codedriven",
-    "${chip_root}/src/lib",
     "${chip_root}/src/lib/core:error",
     "${chip_root}/src/lib/support",
     "${chip_root}/zzz_generated/app-common/clusters/WebRTCTransportRequestor:ids",
@@ -40,5 +40,8 @@ source_set("logging") {
     "impl/LoggingCamera.h",
   ]
 
-  public_deps = [ ":camera" ]
+  public_deps = [
+    ":camera",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:logging",
+  ]
 }

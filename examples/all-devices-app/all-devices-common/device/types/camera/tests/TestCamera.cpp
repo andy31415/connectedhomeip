@@ -52,7 +52,7 @@ constexpr EndpointId kCameraEndpoint         = 1;
 constexpr EndpointId kSecondCameraEndpoint   = 2;
 constexpr EndpointId kSnapshotCameraEndpoint = 3;
 
-class TestCameraDevice : public ::testing::Test
+class TestCamera : public ::testing::Test
 {
 public:
     static void SetUpTestSuite() { ASSERT_SUCCESS(chip::Platform::MemoryInit()); }
@@ -69,7 +69,7 @@ protected:
     FabricIndex mTestFabricIndex = kMinValidFabricIndex;
 };
 
-TEST_F(TestCameraDevice, CameraRegistrationDescriptorAndTeardown)
+TEST_F(TestCamera, CameraRegistrationDescriptorAndTeardown)
 {
     LoggingCamera camera(LoggingCamera::Context{ .fabricTable = mFabricFixture.GetFabricTable() });
 
@@ -119,13 +119,25 @@ TEST_F(TestCameraDevice, CameraRegistrationDescriptorAndTeardown)
     EXPECT_EQ(camera.GetEndpointId(), kInvalidEndpointId);
 }
 
-TEST_F(TestCameraDevice, CameraAvsmAttributesAndStubWebRTC)
+TEST_F(TestCamera, CameraRejectsMissingMandatoryFeaturesOrEmptyConfig)
+{
+    Camera::Config missingVideo = LoggingCamera::DefaultConfig();
+    missingVideo.features.Clear(CameraAvStreamManagement::Feature::kVideo);
+    LoggingCamera badFeatureCamera(LoggingCamera::Context{ .fabricTable = mFabricFixture.GetFabricTable() }, missingVideo);
+    EXPECT_EQ(badFeatureCamera.Register(kCameraEndpoint, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
+
+    Camera::Config emptyUsages = LoggingCamera::DefaultConfig();
+    emptyUsages.supportedStreamUsages.clear();
+    LoggingCamera emptyUsagesCamera(LoggingCamera::Context{ .fabricTable = mFabricFixture.GetFabricTable() }, emptyUsages);
+    EXPECT_EQ(emptyUsagesCamera.Register(kCameraEndpoint, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
 {
     LoggingCamera camera(LoggingCamera::Context{ .fabricTable = mFabricFixture.GetFabricTable() });
     ASSERT_SUCCESS(camera.Register(kCameraEndpoint, mProvider));
     ASSERT_SUCCESS(mProvider.Startup(mContext.ImContext()));
 
-    // Verify AVSM attributes
     {
         ClusterTester avsmTester(camera.CameraAVStreamManagementCluster());
         CameraAvStreamManagement::Attributes::FeatureMap::TypeInfo::DecodableType featureMap = 0;
@@ -145,7 +157,6 @@ TEST_F(TestCameraDevice, CameraAvsmAttributesAndStubWebRTC)
         EXPECT_GT(sensorParams.sensorWidth, 0U);
         EXPECT_GT(sensorParams.sensorHeight, 0U);
 
-        // Allocate a snapshot stream and capture a dummy JPEG
         CameraAvStreamManagement::Commands::SnapshotStreamAllocate::Type allocCmd;
         allocCmd.imageCodec    = ImageCodecEnum::kJpeg;
         allocCmd.maxFrameRate  = 30;
@@ -168,7 +179,6 @@ TEST_F(TestCameraDevice, CameraAvsmAttributesAndStubWebRTC)
         EXPECT_EQ(captureResult.response->data[1], 0xD8);
     }
 
-    // Verify WebRTC Transport Provider cluster presence and stub offer rejection
     {
         ClusterTester webrtcTester(camera.WebRTCTransportProviderCluster());
         WebRTCTransportProvider::Attributes::CurrentSessions::TypeInfo::DecodableType sessions;
@@ -190,10 +200,14 @@ TEST_F(TestCameraDevice, CameraAvsmAttributesAndStubWebRTC)
     EXPECT_SUCCESS(mProvider.Shutdown());
 }
 
-TEST_F(TestCameraDevice, SnapshotCameraRegistrationAndCapture)
+TEST_F(TestCamera, SnapshotCameraValidationRegistrationAndReregistration)
 {
-    LoggingSnapshotCamera snapshotCamera;
+    SnapshotCamera::Config withVideo = LoggingSnapshotCamera::DefaultConfig();
+    withVideo.features.Set(CameraAvStreamManagement::Feature::kVideo);
+    LoggingSnapshotCamera invalidSnapshotCamera(withVideo);
+    EXPECT_EQ(invalidSnapshotCamera.Register(kSnapshotCameraEndpoint, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
 
+    LoggingSnapshotCamera snapshotCamera;
     ASSERT_SUCCESS(snapshotCamera.Register(kSnapshotCameraEndpoint, mProvider));
     EXPECT_EQ(snapshotCamera.GetEndpointId(), kSnapshotCameraEndpoint);
     ASSERT_SUCCESS(mProvider.Startup(mContext.ImContext()));
@@ -251,6 +265,11 @@ TEST_F(TestCameraDevice, SnapshotCameraRegistrationAndCapture)
     snapshotCamera.Unregister(mProvider);
     EXPECT_EQ(snapshotCamera.GetEndpointId(), kInvalidEndpointId);
     EXPECT_SUCCESS(mProvider.Shutdown());
+
+    // Re-registration after clean teardown succeeds.
+    ASSERT_SUCCESS(snapshotCamera.Register(kSecondCameraEndpoint, mProvider));
+    EXPECT_EQ(snapshotCamera.GetEndpointId(), kSecondCameraEndpoint);
+    snapshotCamera.Unregister(mProvider);
 }
 
 } // namespace

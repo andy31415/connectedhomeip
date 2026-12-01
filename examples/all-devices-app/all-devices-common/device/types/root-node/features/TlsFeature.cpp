@@ -32,14 +32,14 @@ CHIP_ERROR TlsFeature::RegisterFeatureClusters(EndpointId endpointId, CodeDriven
         return CHIP_NO_ERROR;
     }
 
-    VerifyOrReturnError(mContext.maxRootCerts >= 5 && mContext.maxClientCerts >= 5 && mContext.maxEndpoints >= 5 &&
-                            mContext.maxEndpoints <= kMaxCodeDrivenTlsEndpoints,
+    VerifyOrReturnError(mContext.maxRootCerts >= 5 && mContext.maxRootCerts <= Tls::kMaxRootCertificatesPerFabric &&
+                            mContext.maxClientCerts >= 5 && mContext.maxClientCerts <= Tls::kMaxClientCertificatesPerFabric &&
+                            mContext.maxEndpoints >= 5 && mContext.maxEndpoints <= kMaxProvisionedTlsEndpoints,
                         CHIP_ERROR_INVALID_ARGUMENT);
 
     ReturnErrorOnFailure(mCertificateTable.SetEndpoint(endpointId));
     mCertDelegate.SetEndpoint(endpointId);
     mClientDelegate.SetEndpoint(endpointId);
-    mClientDelegate.SetDataModelProvider(&provider);
 
     TLSCertificateManagementCluster::Context certContext{ .fabricTable = rootContext.fabricTable };
     mTlsCertificateCluster.Create(certContext, endpointId, mCertDelegate, mClientDelegate, mCertificateTable, mContext.maxRootCerts,
@@ -65,7 +65,6 @@ void TlsFeature::UnregisterFeatureClusters(CodeDrivenDataModelProvider & provide
         LogErrorOnFailure(provider.RemoveCluster(&mTlsCertificateCluster.Cluster()));
         mTlsCertificateCluster.Destroy();
     }
-    mClientDelegate.SetDataModelProvider(nullptr);
 }
 
 } // namespace app

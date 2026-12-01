@@ -58,16 +58,18 @@ CHIP_ERROR DeviceInstances::Startup(const std::vector<DeviceTypeParser::Entry> &
 {
     ReturnErrorOnFailure(mAttributePersistence.Init(&mContext.storageDelegate));
 
-    bool enablePowerSource = mContext.enablePowerSource;
-    bool enableTimeSync    = mContext.enableTimeSync;
-    bool enableTls         = mContext.enableTls;
+    bool enablePowerSource    = mContext.enablePowerSource;
+    bool enableTimeSync       = mContext.enableTimeSync;
+    bool enableTimeSyncClient = mContext.enableTimeSync;
+    bool enableTls            = mContext.enableTls;
     for (const auto & entry : deviceEntries)
     {
         if (entry.type == "camera")
         {
-            enablePowerSource = true;
-            enableTimeSync    = true;
-            enableTls         = true;
+            enablePowerSource    = true;
+            enableTimeSync       = true;
+            enableTimeSyncClient = true;
+            enableTls            = true;
         }
         else if (entry.type == "snapshot-camera")
         {
@@ -86,6 +88,7 @@ CHIP_ERROR DeviceInstances::Startup(const std::vector<DeviceTypeParser::Entry> &
 #endif
     features.Set(AppRootNode::EnabledFeatures::kPowerSource, enablePowerSource);
     features.Set(AppRootNode::EnabledFeatures::kTimeSync, enableTimeSync);
+    features.Set(AppRootNode::EnabledFeatures::kTimeSyncClient, enableTimeSyncClient);
     features.Set(AppRootNode::EnabledFeatures::kTls, enableTls);
 
     CASESessionManager * caseSessionManager =
