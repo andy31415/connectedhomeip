@@ -23,6 +23,7 @@
 #include <lib/support/CodeUtils.h>
 #include <lib/support/logging/CHIPLogging.h>
 #include <platform/CHIPDeviceLayer.h>
+#include <protocols/interaction_model/StatusCode.h>
 
 #include <algorithm>
 #include <cstring>
@@ -152,7 +153,7 @@ void SanitizeLocalAnswerSdp(std::string & sdp)
     out.reserve(sdp.size());
     for (const auto & line : sessionLines)
     {
-        if (line.rfind("a=group:BUNDLE", 0) == 0)
+        if (line == "a=group:BUNDLE" || line.rfind("a=group:BUNDLE ", 0) == 0)
         {
             std::vector<std::string> keptMids;
             size_t pos = strlen("a=group:BUNDLE");
@@ -487,12 +488,28 @@ void Esp32PeerConnection::FlushPendingCandidatesToQueue()
         return;
     }
     std::lock_guard<std::mutex> lock(mSignalingQueueMutex);
+    size_t queuedCandidates = 0;
+    for (const auto & existing : mSignalingQueue)
+    {
+        if (existing.kind == SignalingOp::Kind::kCandidate)
+        {
+            ++queuedCandidates;
+        }
+    }
     for (auto & candidate : mPendingCandidates)
     {
-        if (!candidate.empty())
+        if (candidate.empty())
         {
-            mSignalingQueue.push_back(SignalingOp{ SignalingOp::Kind::kCandidate, std::move(candidate) });
+            continue;
         }
+        if (queuedCandidates >= kMaxPendingCandidates)
+        {
+            ChipLogDetail(Camera, "Esp32PeerConnection[%u]: Signaling candidate queue full during flush, dropping remainder",
+                          mSessionId);
+            break;
+        }
+        mSignalingQueue.push_back(SignalingOp{ SignalingOp::Kind::kCandidate, std::move(candidate) });
+        ++queuedCandidates;
     }
     mPendingCandidates.clear();
 }
@@ -669,21 +686,22 @@ void Esp32PeerConnection::OnVideoFrame(uint32_t ptsMs, const uint8_t * data, siz
         return;
     }
 
+    std::lock_guard<std::mutex> lock(mVideoQueueMutex);
+    if (!isKeyframe && mVideoQueue.size() >= kMaxQueuedVideoFrames)
+    {
+        ChipLogDetail(Camera, "Esp32PeerConnection[%u]: Video send queue full, dropping non-IDR frame", mSessionId);
+        return;
+    }
+
     QueuedVideoFrame frame;
     frame.ptsMs      = ptsMs;
     frame.isKeyframe = isKeyframe;
     frame.data.assign(data, data + size);
 
-    std::lock_guard<std::mutex> lock(mVideoQueueMutex);
     if (isKeyframe)
     {
         // Drop stale frames so a fresh IDR reaches the peer with minimal latency.
         mVideoQueue.clear();
-    }
-    else if (mVideoQueue.size() >= kMaxQueuedVideoFrames)
-    {
-        ChipLogDetail(Camera, "Esp32PeerConnection[%u]: Video send queue full, dropping non-IDR frame", mSessionId);
-        return;
     }
     mVideoQueue.push_back(std::move(frame));
 }
@@ -905,6 +923,12 @@ Esp32PeerConnectionFactory::Esp32PeerConnectionFactory(Esp32VideoSource & videoS
 CHIP_ERROR Esp32PeerConnectionFactory::Create(const SessionConfig & config, WebRTC::PeerConnection::Events & events,
                                               std::unique_ptr<WebRTC::PeerConnection> & outPeerConnection)
 {
+    if (config.sFrameConfig.has_value())
+    {
+        ChipLogError(Camera, "Esp32PeerConnectionFactory: SFrame media encryption is not supported");
+        return CHIP_IM_GLOBAL_STATUS(DynamicConstraintError);
+    }
+
     if (!mCertPreGenerated)
     {
         int err = esp_peer_pre_generate_cert();

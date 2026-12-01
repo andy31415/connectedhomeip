@@ -57,6 +57,8 @@ public:
     {
         BitFlags<Clusters::CameraAvStreamManagement::Feature> features{ Clusters::CameraAvStreamManagement::Feature::kSnapshot };
         BitFlags<Clusters::CameraAvStreamManagement::OptionalAttribute> optionalAttrs;
+        uint8_t maxConcurrentEncoders = 0;
+        uint32_t maxEncodedPixelRate  = 0;
         bool nightVisionUsesInfrared  = false;
         uint32_t maxContentBufferSize = 0;
         std::vector<Clusters::CameraAvStreamManagement::SnapshotCapabilitiesStruct> snapshotCapabilities;

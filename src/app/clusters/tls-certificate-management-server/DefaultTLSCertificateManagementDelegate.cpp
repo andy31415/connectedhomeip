@@ -306,7 +306,15 @@ Status DefaultTLSCertificateManagementDelegate::ProvisionRootCert(EndpointId mat
 {
     VerifyOrReturnValue(matterEndpoint == mEndpointId, Status::ConstraintError);
 
-    auto localId = provisionReq.caid.IsNull() ? Optional<Tls::TLSCAID>() : Optional<Tls::TLSCAID>(provisionReq.caid.Value());
+    Optional<Tls::TLSCAID> localId;
+    if (!provisionReq.caid.IsNull())
+    {
+        VerifyOrReturnValue(provisionReq.caid.Value() <= kMaxRootCertId, Status::ConstraintError);
+        CHIP_ERROR hasErr = mCertificateTable.HasRootCertificateEntry(fabric, provisionReq.caid.Value());
+        VerifyOrReturnValue(hasErr != CHIP_ERROR_NOT_FOUND, Status::NotFound);
+        VerifyOrReturnValue(hasErr == CHIP_NO_ERROR, MapStorageErrorToStatus(hasErr));
+        localId.SetValue(provisionReq.caid.Value());
+    }
     UniquePtr<InlineBufferedRootCert> certBuffer(New<InlineBufferedRootCert>());
     VerifyOrReturnValue(certBuffer, Status::ResourceExhausted);
 
@@ -379,6 +387,7 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::FindRootCert(EndpointId matt
                                                                  LoadedRootCertificateCallback loadedCallback) const
 {
     VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_IM_GLOBAL_STATUS(ConstraintError));
+    VerifyOrReturnError(id <= kMaxRootCertId, CHIP_IM_GLOBAL_STATUS(ConstraintError));
 
     UniquePtr<InlineBufferedRootCert> certBuffer(New<InlineBufferedRootCert>());
     VerifyOrReturnError(certBuffer, CHIP_ERROR_NO_MEMORY);
@@ -436,6 +445,7 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::LookupRootCert(EndpointId ma
 Status DefaultTLSCertificateManagementDelegate::RemoveRootCert(EndpointId matterEndpoint, FabricIndex fabric, Tls::TLSCAID id)
 {
     VerifyOrReturnValue(matterEndpoint == mEndpointId, Status::ConstraintError);
+    VerifyOrReturnValue(id <= kMaxRootCertId, Status::ConstraintError);
     return MapStorageErrorToStatus(mCertificateTable.RemoveRootCertificate(fabric, id));
 }
 
@@ -444,6 +454,7 @@ Status DefaultTLSCertificateManagementDelegate::GenerateClientCsr(EndpointId mat
                                                                   GeneratedCsrCallback loadedCallback) const
 {
     VerifyOrReturnValue(matterEndpoint == mEndpointId, Status::ConstraintError);
+    VerifyOrReturnValue(request.ccdid.IsNull() || request.ccdid.Value() <= kMaxClientCertId, Status::ConstraintError);
 
     ScopedMemoryBuffer<uint8_t> csrData;
     VerifyOrReturnValue(csrData.Alloc(kSpecMaxCertBytes), Status::ResourceExhausted);
@@ -477,6 +488,7 @@ Status DefaultTLSCertificateManagementDelegate::ProvisionClientCert(EndpointId m
                                                                     const ProvisionClientCertificateType & provisionReq)
 {
     VerifyOrReturnValue(matterEndpoint == mEndpointId, Status::ConstraintError);
+    VerifyOrReturnValue(provisionReq.ccdid <= kMaxClientCertId, Status::ConstraintError);
 
     UniquePtr<InlineBufferedClientCert> certBuffer(New<InlineBufferedClientCert>());
     VerifyOrReturnValue(certBuffer, Status::ResourceExhausted);
@@ -552,6 +564,7 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::FindClientCert(EndpointId ma
                                                                    LoadedClientCertificateCallback loadedCallback) const
 {
     VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_IM_GLOBAL_STATUS(ConstraintError));
+    VerifyOrReturnError(id <= kMaxClientCertId, CHIP_IM_GLOBAL_STATUS(ConstraintError));
 
     UniquePtr<InlineBufferedClientCert> certBuffer(New<InlineBufferedClientCert>());
     VerifyOrReturnError(certBuffer, CHIP_ERROR_NO_MEMORY);
@@ -613,6 +626,7 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::LookupClientCert(EndpointId 
 Status DefaultTLSCertificateManagementDelegate::RemoveClientCert(EndpointId matterEndpoint, FabricIndex fabric, Tls::TLSCCDID id)
 {
     VerifyOrReturnValue(matterEndpoint == mEndpointId, Status::ConstraintError);
+    VerifyOrReturnValue(id <= kMaxClientCertId, Status::ConstraintError);
     return MapStorageErrorToStatus(mCertificateTable.RemoveClientCertificate(fabric, id));
 }
 

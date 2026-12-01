@@ -36,7 +36,13 @@ namespace app {
 class LoggingCameraMediaController : public Clusters::CameraAvStreamManagement::CameraMediaController
 {
 public:
-    explicit LoggingCameraMediaController(const char * logTag, bool snapshotOnly = false);
+    enum class Mode : uint8_t
+    {
+        kFull,
+        kSnapshotOnly,
+    };
+
+    explicit LoggingCameraMediaController(const char * logTag, Mode mode = Mode::kFull);
     ~LoggingCameraMediaController() override = default;
 
     CHIP_ERROR StartVideoStream(const Clusters::CameraAvStreamManagement::VideoStreamStruct & stream) override;

@@ -19,6 +19,7 @@
 #include "CoreS3MediaController.h"
 
 #include <app/StatusResponse.h>
+#include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementCluster.h>
 #include <lib/support/CodeUtils.h>
 #include <lib/support/logging/CHIPLogging.h>
 
@@ -65,10 +66,9 @@ constexpr uint8_t kFallbackJpegQuality = 30;
 constexpr uint8_t kMinJpegQuality      = 10;
 constexpr uint8_t kMaxJpegQuality      = 95;
 constexpr uint32_t kMinVideoBitrateBps = 32000;
-constexpr uint8_t kMaxH264Gop          = 250;
-constexpr suseconds_t kDqbufTimeoutUs  = 500000;
-// Match CameraAVStreamManagementCluster's large-payload SDU snapshot headroom.
-constexpr size_t kMaxSnapshotPayloadBytes = kMaxLargeSecureSduLengthBytes - 100;
+constexpr uint8_t kMaxH264Gop             = 250;
+constexpr suseconds_t kDqbufTimeoutUs     = 500000;
+constexpr size_t kMaxSnapshotPayloadBytes = kMaxSnapshotImageSize;
 
 struct V4l2DeviceSession
 {
@@ -182,7 +182,7 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
         }
 
         void * mapped = mmap(nullptr, buf.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, buf.m.offset);
-        if (mapped == MAP_FAILED)
+        if (mapped == MAP_FAILED || mapped == nullptr)
         {
             ChipLogError(Camera, "CoreS3MediaController: mmap(%lu) failed: errno=%d", static_cast<unsigned long>(i), errno);
             session.Close();
@@ -675,7 +675,11 @@ void CoreS3MediaController::RunCaptureLoop()
         }
 
         // Return the MMAP buffer immediately so the DVP DMA does not stall during SW encode.
-        ioctl(v4l2.fd, VIDIOC_QBUF, &buf);
+        if (ioctl(v4l2.fd, VIDIOC_QBUF, &buf) != 0)
+        {
+            ChipLogError(Camera, "CoreS3MediaController: VIDIOC_QBUF(%lu) failed: errno=%d", static_cast<unsigned long>(buf.index),
+                         errno);
+        }
 
         if (!frameOk || privacyBlocked)
         {
@@ -750,7 +754,8 @@ void CoreS3MediaController::RunCaptureLoop()
         outFrame.raw_data.len             = encodedBufSize;
 
         esp_h264_err_t encErr = esp_h264_enc_process(encoder, &inFrame, &outFrame);
-        if (encErr == ESP_H264_ERR_OK && outFrame.length > 0)
+        if (encErr == ESP_H264_ERR_OK && outFrame.frame_type != ESP_H264_FRAME_TYPE_INVALID && outFrame.length > 0 &&
+            outFrame.length <= outFrame.raw_data.len)
         {
             const bool isIdr = (outFrame.frame_type == ESP_H264_FRAME_TYPE_IDR);
             if (forcedIdrGop && isIdr && prm != nullptr)
@@ -763,9 +768,10 @@ void CoreS3MediaController::RunCaptureLoop()
                 DispatchVideoFrame(static_cast<uint32_t>(nowUs / 1000), outFrame.raw_data.buffer, outFrame.length, isIdr);
             }
         }
-        else
+        else if (encErr != ESP_H264_ERR_OK || outFrame.length > outFrame.raw_data.len)
         {
-            ChipLogError(Camera, "CoreS3MediaController: H.264 encode failed: %d", static_cast<int>(encErr));
+            ChipLogError(Camera, "CoreS3MediaController: H.264 encode failed: err=%d len=%lu (cap=%lu)", static_cast<int>(encErr),
+                         static_cast<unsigned long>(outFrame.length), static_cast<unsigned long>(outFrame.raw_data.len));
         }
 
         // Yield one tick when SW encoding falls behind target FPS so Core 1 IDLE does not starve.
@@ -837,7 +843,11 @@ CHIP_ERROR CoreS3MediaController::CaptureSingleYuyvFrame(uint8_t * destBuf, size
             captured = true;
         }
 
-        ioctl(v4l2.fd, VIDIOC_QBUF, &buf);
+        if (ioctl(v4l2.fd, VIDIOC_QBUF, &buf) != 0)
+        {
+            ChipLogError(Camera, "CoreS3MediaController: snapshot VIDIOC_QBUF(%lu) failed: errno=%d",
+                         static_cast<unsigned long>(buf.index), errno);
+        }
         if (captured)
         {
             break;
@@ -890,7 +900,7 @@ CHIP_ERROR CoreS3MediaController::CaptureSnapshot(std::optional<uint16_t> stream
     {
         jpegStatus = jpeg_enc_process(enc, alignedYuyv, static_cast<int>(kYuyvFrameBytes), jpegOut, static_cast<int>(kOutBufSize),
                                       &jpegBytes);
-        if (jpegStatus == JPEG_ERR_OK && static_cast<size_t>(jpegBytes) > kMaxSnapshotPayloadBytes &&
+        if (jpegStatus == JPEG_ERR_OK && jpegBytes > 0 && static_cast<size_t>(jpegBytes) > kMaxSnapshotPayloadBytes &&
             cfg.quality > kFallbackJpegQuality)
         {
             if (jpeg_enc_set_quality(enc, kFallbackJpegQuality) == JPEG_ERR_OK)
@@ -905,7 +915,7 @@ CHIP_ERROR CoreS3MediaController::CaptureSnapshot(std::optional<uint16_t> stream
 
     jpeg_free_align(alignedYuyv);
 
-    if (jpegStatus != JPEG_ERR_OK || jpegBytes <= 0)
+    if (jpegStatus != JPEG_ERR_OK || jpegBytes <= 0 || static_cast<size_t>(jpegBytes) > kOutBufSize)
     {
         ChipLogError(Camera, "CoreS3MediaController: JPEG encode failed: status=%d bytes=%d", static_cast<int>(jpegStatus),
                      jpegBytes);

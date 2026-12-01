@@ -22,6 +22,7 @@
 #include <app/clusters/zone-management-server/zone-geometry.h>
 #include <atomic>
 #include <chrono>
+#include <cinttypes>
 #include <filesystem>
 #include <fstream>
 #include <gst/app/gstappsink.h>
@@ -30,6 +31,7 @@
 #include <iostream>
 #include <lib/support/logging/CHIPLogging.h>
 #include <limits.h> // For PATH_MAX
+#include <limits>
 #include <memory>
 #include <unistd.h> // For readlink
 
@@ -237,9 +239,13 @@ GstFlowReturn OnNewVideoSampleFromAppSink(GstAppSink * appsink, gpointer user_da
             int64_t rawMs                                = static_cast<int64_t>(rawPts / 1000000);
             self->mVideoStreamPtsOffsetMs[videoStreamID] = nowMs - rawMs;
         }
-        int64_t ts = self->mVideoStreamPtsOffsetMs[videoStreamID] + (rawPts / 1000000);
-        if (ts >= self->mVideoStreamPtsOffsetMs[videoStreamID])
+        const int64_t offsetMs  = self->mVideoStreamPtsOffsetMs[videoStreamID];
+        const uint64_t rawMsU64 = rawPts / 1000000;
+        const bool validTs      = (rawMsU64 <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) &&
+            (offsetMs <= std::numeric_limits<int64_t>::max() - static_cast<int64_t>(rawMsU64));
+        if (validTs)
         {
+            const int64_t ts = offsetMs + static_cast<int64_t>(rawMsU64);
             // Forward raw H.264 encoded frames to media controller with timestamp,
             // serialized with privacy zone generation updates and pre-roll buffer clearing.
             self->DistributeVideoIfCurrentGeneration(reinterpret_cast<const uint8_t *>(map.data), map.size, videoStreamID, ts,
@@ -248,8 +254,8 @@ GstFlowReturn OnNewVideoSampleFromAppSink(GstAppSink * appsink, gpointer user_da
         else
         {
             ChipLogError(Camera,
-                         "Dropping video frame with PTS %" G_GUINT64_FORMAT " <= first PTS %" G_GUINT64_FORMAT " for stream %u",
-                         rawPts, self->mVideoStreamPtsOffsetMs[videoStreamID], videoStreamID);
+                         "Dropping video frame with overflowing PTS %" G_GUINT64_FORMAT " and PTS offset %" PRId64 " for stream %u",
+                         rawPts, offsetMs, videoStreamID);
         }
         gst_buffer_unmap(buffer, &map);
     }
@@ -308,9 +314,13 @@ static GstFlowReturn OnNewAudioSampleFromAppSink(GstAppSink * appsink, gpointer 
             int64_t rawMs                                = static_cast<int64_t>(rawPts / 1000000);
             self->mAudioStreamPtsOffsetMs[audioStreamID] = nowMs - rawMs;
         }
-        int64_t ts = self->mAudioStreamPtsOffsetMs[audioStreamID] + (rawPts / 1000000);
-        if (ts >= self->mAudioStreamPtsOffsetMs[audioStreamID])
+        const int64_t offsetMs  = self->mAudioStreamPtsOffsetMs[audioStreamID];
+        const uint64_t rawMsU64 = rawPts / 1000000;
+        const bool validTs      = (rawMsU64 <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) &&
+            (offsetMs <= std::numeric_limits<int64_t>::max() - static_cast<int64_t>(rawMsU64));
+        if (validTs)
         {
+            const int64_t ts = offsetMs + static_cast<int64_t>(rawMsU64);
             // Forward raw Opus encoded frames to media controller with timestamp
             // The PreRollBuffer will distribute to ALL transports registered for this audioStreamID
             // Each transport will handle its own SFrame encryption (if configured) during RTP packetization
@@ -319,8 +329,8 @@ static GstFlowReturn OnNewAudioSampleFromAppSink(GstAppSink * appsink, gpointer 
         else
         {
             ChipLogError(Camera,
-                         "Dropping audio frame with PTS %" G_GUINT64_FORMAT " <= first PTS %" G_GUINT64_FORMAT " for stream %u",
-                         rawPts, self->mAudioStreamPtsOffsetMs[audioStreamID], audioStreamID);
+                         "Dropping audio frame with overflowing PTS %" G_GUINT64_FORMAT " and PTS offset %" PRId64 " for stream %u",
+                         rawPts, offsetMs, audioStreamID);
         }
         gst_buffer_unmap(buffer, &map);
     }

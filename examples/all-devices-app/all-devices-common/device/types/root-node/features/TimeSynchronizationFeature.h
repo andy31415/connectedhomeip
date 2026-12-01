@@ -30,6 +30,7 @@
 #include <device/types/root-node/RootNode.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
+#include <lib/support/CodeUtils.h>
 #include <lib/support/Span.h>
 
 namespace chip {
@@ -99,7 +100,11 @@ public:
     void UnregisterFeatureClusters(CodeDrivenDataModelProvider & provider);
 
     bool IsEnabled() const { return mContext.enabled; }
-    Clusters::TimeSynchronizationCluster & Cluster() { return mTimeSyncCluster.Cluster(); }
+    Clusters::TimeSynchronizationCluster & Cluster()
+    {
+        VerifyOrDie(mTimeSyncCluster.IsConstructed());
+        return mTimeSyncCluster.Cluster();
+    }
 
 private:
     Context mContext;

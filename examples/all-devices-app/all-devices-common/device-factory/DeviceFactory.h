@@ -1464,8 +1464,13 @@ private:
         }
 
 #if ALL_DEVICES_ENABLE_CAMERA
-        RegisterCreator("camera", [this]() {
-            VerifyOrDie(mContext.has_value() && mContext->caseSessionManager != nullptr);
+        RegisterCreator("camera", [this]() -> DeviceRegistrationEntry {
+            VerifyOrDie(mContext.has_value());
+            if (mContext->caseSessionManager == nullptr)
+            {
+                ChipLogError(AppServer, "DeviceFactory: CASESessionManager is required to instantiate camera");
+                return { nullptr, nullptr, nullptr };
+            }
             return MakeDevice<LoggingCamera>(LoggingCamera::Context{
                 .fabricTable        = mContext->fabricTable,
                 .caseSessionManager = *mContext->caseSessionManager,

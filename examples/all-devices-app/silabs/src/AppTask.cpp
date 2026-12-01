@@ -380,6 +380,7 @@ CHIP_ERROR AppTask::InitCodeDrivenDataModel(chip::PersistentStorageDelegate & st
         .testEventTriggerDelegate = sTestEventTriggerDelegate,
         .identifyDelegate         = sIdentifyDelegate,
         .deviceInfoProvider       = *deviceInfoProvider,
+        .caseSessionManager       = chip::Server::GetInstance().GetCASESessionManager(),
     });
 
     auto & deviceFactory = chip::app::NoHooksDeviceFactory::GetInstance();

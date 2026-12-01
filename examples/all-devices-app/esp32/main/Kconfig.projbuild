@@ -179,10 +179,16 @@ menu "Demo"
         default n
         depends on DEVICE_TYPE_M5STACK_CORES3
         select ENABLE_TCP_TRANSPORT
+        select MBEDTLS_SSL_PROTO_DTLS
+        select MBEDTLS_SSL_DTLS_SRTP
+        select MBEDTLS_X509_CREATE_C
+        select CAMERA_GC0308
         help
             Enables the Matter Camera device type with onboard camera capture,
             software H.264/JPEG encoding, WebRTC transport (esp_peer), and the
             required Root Node features (Power Source, Time Synchronization, TLS).
+            Layer sdkconfig_m5stack_cores3_camera.defaults for large-payload
+            buffer sizes, PSRAM/IRAM tuning, and GC0308 320x240 YUYV defaults.
 
     if ALL_DEVICES_ENABLE_CAMERA
 

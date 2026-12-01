@@ -158,6 +158,19 @@ CHIP_ERROR DeviceInstances::Startup(const std::vector<DeviceTypeParser::Entry> &
     });
     PosixDeviceFactory::ExecuteRegistrationHooks(mRootNode->RootDevice());
 
+    struct StartupRollback
+    {
+        DeviceInstances & self;
+        bool committed = false;
+        ~StartupRollback()
+        {
+            if (!committed)
+            {
+                self.Shutdown();
+            }
+        }
+    } rollback{ *this };
+
     for (const auto & entry : deviceEntries)
     {
         auto created = PosixDeviceFactory::GetInstance().Create(entry.type, entry.label);
@@ -184,6 +197,7 @@ CHIP_ERROR DeviceInstances::Startup(const std::vector<DeviceTypeParser::Entry> &
             OOBAccessorRegistry::Instance().Register(std::make_unique<RemoveBridgedDeviceOOBAccessor>(*mBridgedDeviceManager)));
     }
 
+    rollback.committed = true;
     return CHIP_NO_ERROR;
 }
 

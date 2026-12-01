@@ -397,6 +397,10 @@ TLSCertificateManagementCluster::HandleGenerateClientCsr(CommandHandler & comman
         VerifyOrReturnError(mCertificateTable.GetClientCertificateCount(fabric, numClientCerts) == CHIP_NO_ERROR, Status::Failure);
         VerifyOrReturnError(numClientCerts < mMaxClientCertificates, Status::ResourceExhausted);
     }
+    else
+    {
+        VerifyOrReturnError(req.ccdid.Value() <= kMaxClientCertId, Status::ConstraintError);
+    }
 
     auto status = mDelegate.GenerateClientCsr(mPath.mEndpointId, fabric, req, [&](auto & response) -> Status {
         VerifyOrDieWithMsg(response.ccdid <= kMaxClientCertId, NotSpecified, "Spec requires CCDID to be <= kMaxClientCertId");

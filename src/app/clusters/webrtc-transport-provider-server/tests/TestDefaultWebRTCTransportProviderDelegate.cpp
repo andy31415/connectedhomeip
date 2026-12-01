@@ -951,13 +951,31 @@ TEST_F(TestDefaultWebRTCTransportProviderDelegate, DeferredOfferStartsOnTimerAnd
     ASSERT_EQ(mRequestorClient.sentCommands.size(), 1u);
     EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kOffer);
 
+    // Deferred offer creation failure cleans up the session, releases streams, and sends End(kOutOfResources).
+    mRequestorClient.sentCommands.clear();
+    mPeerFactory.createResult = CHIP_ERROR_INTERNAL;
+    auto failRes              = deferredTester.Invoke(Commands::SolicitOffer::Id, solicit);
+    ASSERT_TRUE(failRes.IsSuccess());
+    ASSERT_TRUE(failRes.response.has_value());
+    EXPECT_TRUE(failRes.response->deferredOffer);
+    uint16_t failedSessionId = failRes.response->webRTCSessionID;
+    mTimerDelegate.AdvanceClock(System::Clock::kZero);
+    mPeerFactory.createResult = CHIP_NO_ERROR;
+    EXPECT_EQ(deferredDelegate.SessionCount(), 1u);
+    EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 1u);
+    ASSERT_EQ(mRequestorClient.sentCommands.size(), 1u);
+    EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kEnd);
+    EXPECT_EQ(mRequestorClient.sentCommands[0].sessionId, failedSessionId);
+    EXPECT_EQ(mRequestorClient.sentCommands[0].endReason, WebRTCEndReasonEnum::kOutOfResources);
+    EXPECT_FALSE(mRequestorClient.sentCommands[0].hadCallback);
+
     deferredDelegate.Shutdown();
     deferredCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
 }
 
 TEST_F(TestDefaultWebRTCTransportProviderDelegate, SyncCloseAndReOfferBufferEarlyLocalCandidates)
 {
-    // Synchronous OnClosed during CreateOffer must fail cleanly without inserting a zombie session.
+    // Synchronous OnClosed during CreateOffer must fail cleanly without destroying the PeerConnection mid-callback.
     mPeerFactory.nextEmitCloseOnCreateOffer = true;
     Commands::SolicitOffer::Type solicit;
     solicit.streamUsage           = StreamUsageEnum::kLiveView;
@@ -967,6 +985,8 @@ TEST_F(TestDefaultWebRTCTransportProviderDelegate, SyncCloseAndReOfferBufferEarl
     EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
     EXPECT_TRUE(mProviderCluster.GetCurrentSessions().empty());
     EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 0u);
+    // Deferred retirement closes and frees the peer connection on the next timer tick.
+    mTimerDelegate.AdvanceClock(System::Clock::kZero);
     mPeerFactory.nextEmitCloseOnCreateOffer = false;
 
     // Re-offer must buffer local candidates emitted synchronously during CreateAnswer until Answer is sent.
@@ -992,8 +1012,10 @@ TEST_F(TestDefaultWebRTCTransportProviderDelegate, SyncCloseAndReOfferBufferEarl
     reOffer.sdp                   = kValidSdp;
     reOffer.streamUsage           = StreamUsageEnum::kLiveView;
     reOffer.originatingEndpointID = 2;
-    reOffer.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
+    // Null (auto-select) stream ID on re-offer must preserve the active video stream.
+    reOffer.videoStreamID.SetValue(DataModel::Nullable<uint16_t>());
     ASSERT_TRUE(mProviderTester.Invoke(Commands::ProvideOffer::Id, reOffer).IsSuccess());
+    EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 1u);
     // Neither Answer nor ICE candidate may be sent synchronously before ProvideOfferResponse returns.
     EXPECT_TRUE(mRequestorClient.sentCommands.empty());
 
@@ -1003,15 +1025,28 @@ TEST_F(TestDefaultWebRTCTransportProviderDelegate, SyncCloseAndReOfferBufferEarl
     EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kAnswer);
     EXPECT_EQ(mRequestorClient.sentCommands[1].type, InterceptingRequestorClient::CommandType::kICECandidates);
 
+    // Failed re-offer must restore localDescriptionSent and flush candidates buffered during the failed attempt.
+    mRequestorClient.sentCommands.clear();
+    conn->emitSyncOnCreateAnswer      = false;
+    conn->emitCandidateOnCreateAnswer = true;
+    conn->createAnswerResult          = CHIP_ERROR_INTERNAL;
+    EXPECT_FALSE(mProviderTester.Invoke(Commands::ProvideOffer::Id, reOffer).IsSuccess());
+    ASSERT_EQ(mRequestorClient.sentCommands.size(), 1u);
+    EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kICECandidates);
+    conn->createAnswerResult = CHIP_NO_ERROR;
+
     // Synchronous close on re-offer with changed streams must release newly acquired stream ref-count.
     conn->emitCandidateOnCreateAnswer = false;
     conn->emitSyncOnCreateAnswer      = false;
     conn->emitCloseOnCreateAnswer     = true;
+    reOffer.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
     reOffer.audioStreamID.SetValue(DataModel::Nullable<uint16_t>(mAudioStreamId));
     EXPECT_FALSE(mProviderTester.Invoke(Commands::ProvideOffer::Id, reOffer).IsSuccess());
     EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
     EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 0u);
     EXPECT_EQ(mAvsmCluster.GetAllocatedAudioStreams()[0].referenceCount, 0u);
+    mTimerDelegate.AdvanceClock(System::Clock::kZero);
+    EXPECT_EQ(mPeerFactory.FindConnection(sessionId), nullptr);
 }
 
 TEST_F(TestDefaultWebRTCTransportProviderDelegate, SoftRecordingAndHardPrivacyTerminateMatchingSessions)

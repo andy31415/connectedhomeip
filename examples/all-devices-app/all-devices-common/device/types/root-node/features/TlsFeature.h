@@ -29,6 +29,7 @@
 #include <device/types/root-node/RootNode.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
+#include <lib/support/CodeUtils.h>
 
 namespace chip {
 namespace app {
@@ -62,8 +63,16 @@ public:
     void UnregisterFeatureClusters(CodeDrivenDataModelProvider & provider);
 
     bool IsEnabled() const { return mContext.enabled; }
-    Clusters::TLSCertificateManagementCluster & CertificateCluster() { return mTlsCertificateCluster.Cluster(); }
-    Clusters::TLSClientManagementCluster & ClientCluster() { return mTlsClientCluster.Cluster(); }
+    Clusters::TLSCertificateManagementCluster & CertificateCluster()
+    {
+        VerifyOrDie(mTlsCertificateCluster.IsConstructed());
+        return mTlsCertificateCluster.Cluster();
+    }
+    Clusters::TLSClientManagementCluster & ClientCluster()
+    {
+        VerifyOrDie(mTlsClientCluster.IsConstructed());
+        return mTlsClientCluster.Cluster();
+    }
     Clusters::TLSCertificateManagementDelegate & CertificateDelegate() { return mCertDelegate; }
     Clusters::TLSClientManagementDelegate & ClientDelegate() { return mClientDelegate; }
     Clusters::Tls::CertificateTable & CertificateTable() { return mCertificateTable; }

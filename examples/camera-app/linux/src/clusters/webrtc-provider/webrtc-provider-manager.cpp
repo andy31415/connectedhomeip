@@ -158,6 +158,18 @@ void WebRTCProviderManager::CloseConnection()
         CancelConnectionTimer(mConnectionTimerContexts.begin()->first);
     }
 
+    // Unregister transports before destroying them so active media threads cannot dereference freed transports.
+    if (mMediaController != nullptr)
+    {
+        for (const auto & entry : mWebrtcTransportMap)
+        {
+            if (entry.second != nullptr)
+            {
+                mMediaController->UnregisterTransport(entry.second.get());
+            }
+        }
+    }
+
     // Clean up all the Webrtc Transports
     mWebrtcTransportMap.clear();
     mSessionIdMap.clear();
@@ -243,9 +255,7 @@ CHIP_ERROR WebRTCProviderManager::HandleSolicitOffer(const OfferRequestArgs & ar
 
     transport->SetRequestArgs(requestArgs);
 
-    // Populate videoStreams and audioStreams in outSession using stable data stored in the transport.
-    // DataModel::List is a non-owning span, so we point it at the transport's vectors which remain
-    // valid for the entire session lifetime (transport is always destroyed before session is removed).
+    // storedArgs backs the outSession spans until WebRTCTransportProviderCluster::UpsertSession() copies them.
     const auto & storedArgs = transport->GetRequestArgs();
     if (!storedArgs.videoStreams.empty())
     {
@@ -1189,12 +1199,7 @@ void WebRTCProviderManager::OnLocalDescription(const std::string & sdp, SDPType 
     }
 
     WebrtcTransport::State state = transport->GetState();
-    if (state == WebrtcTransport::State::SendingAnswer && type != SDPType::Answer)
-    {
-        return;
-    }
-
-    const char * typeStr = (type == SDPType::Offer) ? "offer" : "answer";
+    const char * typeStr         = (type == SDPType::Offer) ? "offer" : "answer";
     std::string localSdp = sdp;
     ChipLogProgress(Camera, "Local Description (%s):", typeStr);
     ChipLogProgress(Camera, "%s", localSdp.c_str());

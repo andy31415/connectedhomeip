@@ -46,7 +46,7 @@ SnapshotCamera::Config LoggingSnapshotCamera::DefaultConfig()
                                           kDefaultSnapshotMaxFrameRate,
                                           ImageCodecEnum::kJpeg,
                                           false,
-                                          MakeOptional(false) } };
+                                          NullOptional } };
     config.supportedStreamUsages    = { StreamUsageEnum::kLiveView };
     config.streamUsagePriorities    = { StreamUsageEnum::kLiveView };
     config.availableSnapshotStreams = {
@@ -66,7 +66,8 @@ SnapshotCamera::Config LoggingSnapshotCamera::DefaultConfig()
 }
 
 LoggingSnapshotCamera::LoggingSnapshotCamera(const Config & config) :
-    LoggingCameraMediaController("SnapshotCamera", /* snapshotOnly = */ true), SnapshotCamera(Context{ *this }, config)
+    LoggingCameraMediaController("SnapshotCamera", LoggingCameraMediaController::Mode::kSnapshotOnly),
+    SnapshotCamera(Context{ *this }, config)
 {}
 
 } // namespace app

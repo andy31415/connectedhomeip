@@ -77,6 +77,12 @@ public:
 
     CHIP_ERROR StartSnapshotStream(const SnapshotStreamStruct & stream) override
     {
+        attemptedSnapshotStarts.push_back(stream);
+        if (failNextStartSnapshotCount > 0)
+        {
+            --failNextStartSnapshotCount;
+            return CHIP_ERROR_INTERNAL;
+        }
         ReturnErrorOnFailure(startSnapshotResult);
         startedSnapshotStreams.push_back(stream);
         return CHIP_NO_ERROR;
@@ -134,6 +140,7 @@ public:
     CHIP_ERROR startSnapshotResult   = CHIP_NO_ERROR;
     CHIP_ERROR stopSnapshotResult    = CHIP_NO_ERROR;
     CHIP_ERROR captureSnapshotResult = CHIP_NO_ERROR;
+    int failNextStartSnapshotCount   = 0;
 
     std::optional<uint16_t> activeVideoFrameRate = 0;
 
@@ -141,6 +148,7 @@ public:
     std::vector<uint16_t> stoppedVideoStreamIds;
     std::vector<AudioStreamStruct> startedAudioStreams;
     std::vector<uint16_t> stoppedAudioStreamIds;
+    std::vector<SnapshotStreamStruct> attemptedSnapshotStarts;
     std::vector<SnapshotStreamStruct> startedSnapshotStreams;
     std::vector<uint16_t> stoppedSnapshotStreamIds;
     std::vector<std::optional<uint16_t>> capturedStreamIds;
@@ -561,12 +569,25 @@ TEST_F(TestDefaultCameraAVStreamManagementDelegate, FailedRestoreKeepsStreamsAll
     ASSERT_TRUE(aRes.response.has_value());
     uint16_t audioId = aRes.response->audioStreamID;
 
+    Commands::SnapshotStreamAllocate::Type sReq;
+    sReq.imageCodec    = ImageCodecEnum::kJpeg;
+    sReq.maxFrameRate  = 30;
+    sReq.minResolution = { 320, 240 };
+    sReq.maxResolution = { 1280, 720 };
+    sReq.quality       = 80;
+    auto sRes          = mTester.Invoke(Commands::SnapshotStreamAllocate::Id, sReq);
+    ASSERT_TRUE(sRes.IsSuccess());
+    ASSERT_TRUE(sRes.response.has_value());
+    uint16_t snapshotId = sRes.response->snapshotStreamID;
+
     mCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
 
     // Simulate media controller start failures on boot restore.
     FakeCameraMediaController failingMedia;
-    failingMedia.startVideoResult = CHIP_ERROR_INTERNAL;
-    failingMedia.startAudioResult = CHIP_ERROR_INTERNAL;
+    failingMedia.startVideoResult    = CHIP_ERROR_INTERNAL;
+    failingMedia.startAudioResult    = CHIP_ERROR_INTERNAL;
+    failingMedia.startSnapshotResult = CHIP_ERROR_INTERNAL;
+    failingMedia.stopSnapshotResult  = CHIP_ERROR_INTERNAL;
     DefaultCameraAVStreamManagementDelegate restartedDelegate(failingMedia, MakeDelegateConfig());
     CameraAVStreamManagementCluster restartedCluster(MakeClusterArgs(restartedDelegate));
     ClusterTester restartedTester(restartedCluster);
@@ -583,8 +604,18 @@ TEST_F(TestDefaultCameraAVStreamManagementDelegate, FailedRestoreKeepsStreamsAll
     EXPECT_TRUE(restartedTester.Invoke(Commands::AudioStreamDeallocate::Id, aDealloc).IsSuccess());
     EXPECT_TRUE(failingMedia.stoppedAudioStreamIds.empty());
 
+    Commands::SnapshotStreamDeallocate::Type sDealloc;
+    sDealloc.snapshotStreamID = snapshotId;
+    EXPECT_TRUE(restartedTester.Invoke(Commands::SnapshotStreamDeallocate::Id, sDealloc).IsSuccess());
+    EXPECT_TRUE(failingMedia.stoppedSnapshotStreamIds.empty());
+
     restartedCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
+    // Restarting original cluster reloads empty persisted storage and resets mDelegate allocation flags.
     ASSERT_SUCCESS(mCluster.Startup(mTester.GetServerClusterContext()));
+    auto vRealloc = mTester.Invoke(Commands::VideoStreamAllocate::Id, MakeVideoAllocReq());
+    ASSERT_TRUE(vRealloc.IsSuccess());
+    ASSERT_TRUE(vRealloc.response.has_value());
+    EXPECT_EQ(vRealloc.response->videoStreamID, videoId);
 }
 
 TEST_F(TestDefaultCameraAVStreamManagementDelegate, SnapshotCapAndNarrowingRollbackAndStopFailure)
@@ -618,8 +649,11 @@ TEST_F(TestDefaultCameraAVStreamManagementDelegate, SnapshotCapAndNarrowingRollb
     EXPECT_EQ(mTester.Invoke(Commands::SnapshotStreamAllocate::Id, extraReq).GetStatusCode(),
               ClusterStatusCode(Status::ResourceExhausted));
 
-    // Snapshot narrowing restart failure triggers best-effort rollback and returns Failure.
-    mMediaController.startSnapshotResult = CHIP_ERROR_INTERNAL;
+    // Snapshot narrowing restart failure stops old stream, attempts narrowed start, rolls back to {1280, 720}, and returns Failure.
+    mMediaController.stoppedSnapshotStreamIds.clear();
+    mMediaController.attemptedSnapshotStarts.clear();
+    mMediaController.startedSnapshotStreams.clear();
+    mMediaController.failNextStartSnapshotCount = 1;
     Commands::SnapshotStreamAllocate::Type narrowReq;
     narrowReq.imageCodec    = ImageCodecEnum::kJpeg;
     narrowReq.maxFrameRate  = 30;
@@ -627,9 +661,16 @@ TEST_F(TestDefaultCameraAVStreamManagementDelegate, SnapshotCapAndNarrowingRollb
     narrowReq.maxResolution = { 640, 480 };
     narrowReq.quality       = 10;
     EXPECT_EQ(mTester.Invoke(Commands::SnapshotStreamAllocate::Id, narrowReq).GetStatusCode(), ClusterStatusCode(Status::Failure));
-    mMediaController.startSnapshotResult = CHIP_NO_ERROR;
+    ASSERT_EQ(mMediaController.stoppedSnapshotStreamIds.size(), 1u);
+    EXPECT_EQ(mMediaController.stoppedSnapshotStreamIds[0], firstStreamId);
+    ASSERT_EQ(mMediaController.attemptedSnapshotStarts.size(), 2u);
+    EXPECT_EQ(mMediaController.attemptedSnapshotStarts[0].maxResolution.width, 640u);
+    EXPECT_EQ(mMediaController.attemptedSnapshotStarts[1].maxResolution.width, 1280u);
+    ASSERT_EQ(mMediaController.startedSnapshotStreams.size(), 1u);
+    EXPECT_EQ(mMediaController.startedSnapshotStreams[0].maxResolution.width, 1280u);
+    EXPECT_EQ(mCluster.GetAllocatedSnapshotStreams()[0].maxResolution.width, 1280u);
 
-    // Stop failure keeps snapshot stream allocated.
+    // Stop failure keeps started snapshot stream allocated.
     mMediaController.stopSnapshotResult = CHIP_ERROR_INTERNAL;
     Commands::SnapshotStreamDeallocate::Type deallocReq;
     deallocReq.snapshotStreamID = firstStreamId;

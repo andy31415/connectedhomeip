@@ -43,8 +43,8 @@ constexpr uint8_t kDummyJpegImage[] = {
 
 } // namespace
 
-LoggingCameraMediaController::LoggingCameraMediaController(const char * logTag, bool snapshotOnly) :
-    mLogTag(logTag), mSnapshotOnly(snapshotOnly)
+LoggingCameraMediaController::LoggingCameraMediaController(const char * logTag, Mode mode) :
+    mLogTag(logTag), mSnapshotOnly(mode == Mode::kSnapshotOnly)
 {}
 
 void LoggingCameraMediaController::UpdateActiveVideoFps()

@@ -29,6 +29,7 @@
 #include <devices/Types.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
+#include <lib/support/CodeUtils.h>
 #include <lib/support/Span.h>
 
 namespace chip {
@@ -64,7 +65,11 @@ public:
     void UnregisterFeatureClusters(CodeDrivenDataModelProvider & provider);
 
     bool IsEnabled() const { return mContext.enabled; }
-    PowerSourceCluster & Cluster() { return mPowerSourceCluster.Cluster(); }
+    PowerSourceCluster & Cluster()
+    {
+        VerifyOrDie(mPowerSourceCluster.IsConstructed());
+        return mPowerSourceCluster.Cluster();
+    }
 
 private:
     Context mContext;

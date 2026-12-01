@@ -483,10 +483,32 @@ TEST_F(TestRootNodeFeatures, TlsFeatureRejectsOutOfRangeBounds)
 
     for (const auto & ctx : invalidContexts)
     {
-        RootNodeWith<TlsFeature> rootNode(MakeRootNodeContext(), ctx);
+        CameraRootNode rootNode(MakeRootNodeContext(), PowerSourceFeature::Context{ .enabled = true },
+                                TimeSynchronizationFeature::Context{
+                                    .enabled                = true,
+                                    .caseSessionManager     = mCASESessionManager,
+                                    .interactionModelEngine = mTestContext.GetInteractionModelEngine(),
+                                },
+                                ctx);
         EXPECT_EQ(rootNode.Register(kRootEndpointId, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(rootNode.GetEndpointId(), kInvalidEndpointId);
         EXPECT_TRUE(GetEndpoints().empty());
     }
+
+    // After failed multi-feature rollback, registering a fresh valid CameraRootNode on the same provider succeeds,
+    // and double-registration returns CHIP_ERROR_INCORRECT_STATE without tearing down the active root node.
+    CameraRootNode validRoot(MakeRootNodeContext(), PowerSourceFeature::Context{ .enabled = true },
+                             TimeSynchronizationFeature::Context{
+                                 .enabled                = true,
+                                 .caseSessionManager     = mCASESessionManager,
+                                 .interactionModelEngine = mTestContext.GetInteractionModelEngine(),
+                             },
+                             TlsFeature::Context{ .enabled = true });
+    ASSERT_SUCCESS(validRoot.Register(kRootEndpointId, mProvider));
+    EXPECT_EQ(validRoot.Register(kRootEndpointId, mProvider), CHIP_ERROR_INCORRECT_STATE);
+    EXPECT_EQ(validRoot.GetEndpointId(), kRootEndpointId);
+    EXPECT_EQ(GetEndpoints().size(), 1u);
+    validRoot.Unregister(mProvider);
 }
 
 TEST_F(TestRootNodeFeatures, TimeSynchronizationUsesDefaultDelegateWhenNull)

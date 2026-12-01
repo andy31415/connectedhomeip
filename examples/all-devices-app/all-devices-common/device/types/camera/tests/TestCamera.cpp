@@ -228,7 +228,7 @@ TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
         solicitCmd.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(videoAllocResult.response->videoStreamID));
 
         auto solicitResult = webrtcTester.Invoke(WebRTCTransportProvider::Commands::SolicitOffer::Id, solicitCmd);
-        EXPECT_FALSE(solicitResult.IsSuccess());
+        EXPECT_EQ(solicitResult.GetStatusCode(), Protocols::InteractionModel::ClusterStatusCode(Status::Failure));
         EXPECT_TRUE(camera.WebRTCTransportProviderCluster().GetCurrentSessions().empty());
         const auto & allocatedVideos = camera.CameraAVStreamManagementCluster().GetAllocatedVideoStreams();
         ASSERT_FALSE(allocatedVideos.empty());
@@ -330,20 +330,87 @@ TEST_F(TestCamera, SnapshotCameraValidationRegistrationAndReregistration)
 
 TEST_F(TestCamera, CameraDoubleRegisterAndShutdownBeforeUnregister)
 {
-    LoggingCamera camera(MakeLoggingCameraContext());
+    class NoOpPeerConnection : public WebRTC::PeerConnection
+    {
+    public:
+        CHIP_ERROR CreateOffer() override { return CHIP_NO_ERROR; }
+        CHIP_ERROR CreateAnswer() override { return CHIP_NO_ERROR; }
+        CHIP_ERROR SetRemoteDescription(WebRTC::SdpType, CharSpan) override { return CHIP_NO_ERROR; }
+        CHIP_ERROR AddRemoteCandidate(const WebRTC::IceCandidate &) override { return CHIP_NO_ERROR; }
+        void Close() override { closed = true; }
+        bool closed = false;
+    };
+
+    class NoOpPeerConnectionFactory : public WebRTC::PeerConnectionFactory
+    {
+    public:
+        CHIP_ERROR Create(const SessionConfig &, WebRTC::PeerConnection::Events &,
+                          std::unique_ptr<WebRTC::PeerConnection> & outPeerConnection) override
+        {
+            outPeerConnection = std::make_unique<NoOpPeerConnection>();
+            return CHIP_NO_ERROR;
+        }
+    };
+
+    LoggingCameraMediaController mediaController("TestShutdownCam", LoggingCameraMediaController::Mode::kFull);
+    NoOpPeerConnectionFactory peerFactory;
+    Camera camera(
+        Camera::Context{
+            .mediaController       = mediaController,
+            .peerConnectionFactory = peerFactory,
+            .fabricTable           = mFabricFixture.GetFabricTable(),
+            .caseSessionManager    = mCaseSessionManager,
+            .timerDelegate         = mTimerDelegate,
+            .isUtcTimeNull         = []() { return false; },
+        },
+        LoggingCamera::DefaultConfig());
+
     ASSERT_SUCCESS(camera.Register(kCameraEndpoint, mProvider));
     EXPECT_EQ(camera.Register(kSecondCameraEndpoint, mProvider), CHIP_ERROR_INCORRECT_STATE);
     ASSERT_SUCCESS(mProvider.Startup(mContext.ImContext()));
 
-    // Provider shutdown before Camera::Unregister must not crash during DetachDefaultDelegates().
+    // Allocate a video stream and create an active WebRTC session so Shutdown() exercises non-empty session teardown.
+    ClusterTester avsmTester(camera.CameraAVStreamManagementCluster());
+    CameraAvStreamManagement::Commands::VideoStreamAllocate::Type videoAllocCmd;
+    videoAllocCmd.streamUsage      = Globals::StreamUsageEnum::kLiveView;
+    videoAllocCmd.videoCodec       = VideoCodecEnum::kH264;
+    videoAllocCmd.minFrameRate     = 1;
+    videoAllocCmd.maxFrameRate     = 30;
+    videoAllocCmd.minResolution    = { 320, 240 };
+    videoAllocCmd.maxResolution    = { 640, 480 };
+    videoAllocCmd.minBitRate       = 100000;
+    videoAllocCmd.maxBitRate       = 2000000;
+    videoAllocCmd.keyFrameInterval = 2000;
+    auto videoAllocRes             = avsmTester.Invoke(CameraAvStreamManagement::Commands::VideoStreamAllocate::Id, videoAllocCmd);
+    ASSERT_TRUE(videoAllocRes.IsSuccess());
+    ASSERT_TRUE(videoAllocRes.response.has_value());
+    EXPECT_EQ(camera.CameraAVStreamManagementCluster().GetCurrentFrameRate(), 30U);
+
+    ClusterTester webrtcTester(camera.WebRTCTransportProviderCluster());
+    WebRTCTransportProvider::Commands::SolicitOffer::Type solicitCmd;
+    solicitCmd.streamUsage           = Globals::StreamUsageEnum::kLiveView;
+    solicitCmd.originatingEndpointID = 1;
+    solicitCmd.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(videoAllocRes.response->videoStreamID));
+    ASSERT_TRUE(webrtcTester.Invoke(WebRTCTransportProvider::Commands::SolicitOffer::Id, solicitCmd).IsSuccess());
+    ASSERT_EQ(camera.WebRTCTransportProviderCluster().GetCurrentSessions().size(), 1U);
+
+    // Provider shutdown before Camera::Unregister must not crash while tearing down the active session and stopping streams.
     EXPECT_SUCCESS(mProvider.Shutdown());
     camera.Unregister(mProvider);
     EXPECT_EQ(camera.GetEndpointId(), kInvalidEndpointId);
+    EXPECT_EQ(mediaController.GetActiveVideoFrameRate(), std::make_optional<uint16_t>(0));
+
+    // Re-registering on a fresh endpoint must observe CurrentFrameRate == 0 (no stale FPS leaked from prior endpoint).
+    ASSERT_SUCCESS(camera.Register(kSecondCameraEndpoint, mProvider));
+    ASSERT_SUCCESS(mProvider.Startup(mContext.ImContext()));
+    EXPECT_EQ(camera.CameraAVStreamManagementCluster().GetCurrentFrameRate(), 0U);
+    camera.Unregister(mProvider);
+    EXPECT_SUCCESS(mProvider.Shutdown());
 }
 
 TEST_F(TestCamera, LoggingCameraMediaControllerTracksMultipleVideoStreams)
 {
-    LoggingCameraMediaController controller("TestCam", /* snapshotOnly = */ false);
+    LoggingCameraMediaController controller("TestCam", LoggingCameraMediaController::Mode::kFull);
     VideoStreamStruct s1;
     s1.videoStreamID = 1;
     s1.maxFrameRate  = 15;
@@ -363,8 +430,15 @@ TEST_F(TestCamera, LoggingCameraMediaControllerTracksMultipleVideoStreams)
     ASSERT_SUCCESS(controller.StopVideoStream(1));
     EXPECT_EQ(controller.GetActiveVideoFrameRate(), std::make_optional<uint16_t>(0));
 
-    LoggingCameraMediaController snapOnly("SnapOnly", /* snapshotOnly = */ true);
+    LoggingCameraMediaController snapOnly("SnapOnly", LoggingCameraMediaController::Mode::kSnapshotOnly);
+    AudioStreamStruct audioStream;
+    audioStream.audioStreamID = 1;
+    EXPECT_EQ(snapOnly.StartVideoStream(s1), CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE);
+    EXPECT_EQ(snapOnly.StopVideoStream(1), CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE);
+    EXPECT_EQ(snapOnly.StartAudioStream(audioStream), CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE);
+    EXPECT_EQ(snapOnly.StopAudioStream(1), CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE);
     EXPECT_EQ(snapOnly.OnVideoStreamModified(1, std::make_optional(true), std::nullopt), CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE);
+    EXPECT_EQ(snapOnly.GetActiveVideoFrameRate(), std::nullopt);
 }
 
 } // namespace

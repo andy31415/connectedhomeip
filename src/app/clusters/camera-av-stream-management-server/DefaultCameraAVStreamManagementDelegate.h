@@ -51,10 +51,16 @@ public:
     };
 
     DefaultCameraAVStreamManagementDelegate(CameraMediaController & mediaController, Config config);
-    ~DefaultCameraAVStreamManagementDelegate() override = default;
+    ~DefaultCameraAVStreamManagementDelegate() override;
 
     DefaultCameraAVStreamManagementDelegate(const DefaultCameraAVStreamManagementDelegate &)             = delete;
     DefaultCameraAVStreamManagementDelegate & operator=(const DefaultCameraAVStreamManagementDelegate &) = delete;
+
+    /**
+     * Stops all started video, audio, and snapshot streams on the media controller and clears
+     * local stream tracking state. Safe to call multiple times.
+     */
+    void Shutdown();
 
     void SetPrivacyObserver(PrivacyObserver * observer) { mPrivacyObserver = observer; }
 
@@ -110,6 +116,9 @@ private:
     static PrivacyState BuildPrivacyState(const CameraAVStreamManagementCluster & cluster);
 
     CHIP_ERROR AllocateNextSnapshotStreamId(uint16_t & outStreamId) const;
+    bool IsSnapshotStreamStarted(uint16_t streamId) const;
+    void MarkSnapshotStreamStarted(uint16_t streamId);
+    void MarkSnapshotStreamStopped(uint16_t streamId);
     void NotifyLoadedPrivacyAttributes();
     void SyncCurrentFrameRate();
 
@@ -118,6 +127,7 @@ private:
     std::vector<VideoEntry> mVideoStreams;
     std::vector<AudioEntry> mAudioStreams;
     std::vector<SnapshotStreamStruct> mSnapshotTemplates;
+    std::vector<uint16_t> mStartedSnapshotStreamIds;
 };
 
 } // namespace CameraAvStreamManagement

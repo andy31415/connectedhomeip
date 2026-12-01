@@ -167,7 +167,7 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
     lv_obj_set_width(detailsLabel, LV_PCT(100));
     lv_obj_set_style_text_font(detailsLabel, Ui::CaptionFont(), LV_PART_MAIN);
     lv_obj_set_style_text_color(detailsLabel, Ui::TextMuted(), LV_PART_MAIN);
-    lv_label_set_long_mode(detailsLabel, LV_LABEL_LONG_WRAP);
+    lv_label_set_long_mode(detailsLabel, LV_LABEL_LONG_MODE_WRAP);
     lv_label_set_text_static(detailsLabel, "Loading stream state...");
 
     lv_obj_t * privacyLabel    = nullptr;
@@ -263,7 +263,6 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
                                                          case Attributes::AllocatedAudioStreams::Id:
                                                          case Attributes::AllocatedSnapshotStreams::Id:
                                                          case Attributes::SoftLivestreamPrivacyModeEnabled::Id:
-                                                         case Attributes::SoftRecordingPrivacyModeEnabled::Id:
                                                          case Attributes::HardPrivacyModeOn::Id:
                                                          case Attributes::CurrentFrameRate::Id:
                                                              UpdateAvsmWidgetLocked(*state);

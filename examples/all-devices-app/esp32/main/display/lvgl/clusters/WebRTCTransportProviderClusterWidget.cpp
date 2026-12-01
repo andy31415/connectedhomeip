@@ -67,8 +67,10 @@ void UpdateWebRTCDisplayLocked(const WebRTCWidgetState & state)
     StringBuilder<160> details;
     for (const auto & session : sessions)
     {
-        const size_t vCount = session.videoStreams.HasValue() ? session.videoStreams.Value().size() : 0;
-        const size_t aCount = session.audioStreams.HasValue() ? session.audioStreams.Value().size() : 0;
+        const size_t vCount =
+            session.videoStreams.HasValue() ? session.videoStreams.Value().size() : (session.videoStreamID.IsNull() ? 0 : 1);
+        const size_t aCount =
+            session.audioStreams.HasValue() ? session.audioStreams.Value().size() : (session.audioStreamID.IsNull() ? 0 : 1);
         details.AddFormat("%ss#%u  peer 0x" ChipLogFormatX64 "  V:%u A:%u", details.Empty() ? "" : "\n",
                           static_cast<unsigned int>(session.id), ChipLogValueX64(session.peerNodeID),
                           static_cast<unsigned int>(vCount), static_cast<unsigned int>(aCount));
@@ -122,7 +124,7 @@ lv_obj_t * CreateWebRTCTransportProviderClusterWidget(lv_obj_t * parent, WebRTCT
     lv_obj_set_width(sessionsLabel, LV_PCT(100));
     lv_obj_set_style_text_font(sessionsLabel, Ui::CaptionFont(), LV_PART_MAIN);
     lv_obj_set_style_text_color(sessionsLabel, Ui::TextMuted(), LV_PART_MAIN);
-    lv_label_set_long_mode(sessionsLabel, LV_LABEL_LONG_WRAP);
+    lv_label_set_long_mode(sessionsLabel, LV_LABEL_LONG_MODE_WRAP);
     lv_label_set_text_static(sessionsLabel, "Loading sessions...");
 
     auto state           = std::make_shared<WebRTCWidgetState>();

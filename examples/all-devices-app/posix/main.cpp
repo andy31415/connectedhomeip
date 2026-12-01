@@ -230,10 +230,9 @@ void RunApplication(AppMainLoopImplementation * mainLoop = nullptr)
     ChipLogProgress(AppServer, "Using operationalServicePort %u\n", initParams.operationalServicePort);
     initParams.userDirectedCommissioningPort = CHIP_UDC_PORT;
 
-    if (AppOptions::GetConfig().interfaceId.has_value())
+    if (const auto & interfaceId = AppOptions::GetConfig().interfaceId; interfaceId.has_value())
     {
-        initParams.interfaceId =
-            Inet::InterfaceId(static_cast<Inet::InterfaceId::PlatformType>(AppOptions::GetConfig().interfaceId.value()));
+        initParams.interfaceId = Inet::InterfaceId(static_cast<Inet::InterfaceId::PlatformType>(interfaceId.value()));
     }
     else
     {

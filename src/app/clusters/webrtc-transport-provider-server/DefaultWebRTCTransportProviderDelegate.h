@@ -32,7 +32,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace chip {
@@ -81,7 +80,7 @@ public:
     void Shutdown();
 
     size_t SessionCount() const { return mSessions.size(); }
-    bool HasSession(uint16_t sessionId) const { return mSessions.find(sessionId) != mSessions.end(); }
+    bool HasSession(uint16_t sessionId) const;
 
     // WebRTCTransportProvider::Delegate
     CHIP_ERROR HandleSolicitOffer(const OfferRequestArgs & args, WebRTCSessionStruct & outSession,
@@ -166,17 +165,36 @@ private:
             EventsAdapter(DefaultWebRTCTransportProviderDelegate & ownerRef, uint16_t id) : owner(ownerRef), sessionId(id) {}
             void OnLocalDescription(WebRTC::SdpType type, CharSpan sdp) override
             {
-                owner.OnPeerLocalDescription(sessionId, type, sdp);
+                if (active)
+                {
+                    owner.OnPeerLocalDescription(sessionId, type, sdp);
+                }
             }
             void OnLocalCandidate(const WebRTC::IceCandidate & candidate) override
             {
-                owner.OnPeerLocalCandidate(sessionId, candidate);
+                if (active)
+                {
+                    owner.OnPeerLocalCandidate(sessionId, candidate);
+                }
             }
-            void OnConnected() override { owner.OnPeerConnected(sessionId); }
-            void OnClosed() override { owner.OnPeerClosed(sessionId); }
+            void OnConnected() override
+            {
+                if (active)
+                {
+                    owner.OnPeerConnected(sessionId);
+                }
+            }
+            void OnClosed() override
+            {
+                if (active)
+                {
+                    owner.OnPeerClosed(sessionId);
+                }
+            }
 
             DefaultWebRTCTransportProviderDelegate & owner;
             uint16_t sessionId;
+            bool active = true;
         };
 
         class TimeoutTimer : public TimerContext
@@ -240,6 +258,15 @@ private:
         SignalTimer signalTimer;
     };
 
+    class RetireTimer : public TimerContext
+    {
+    public:
+        explicit RetireTimer(DefaultWebRTCTransportProviderDelegate & ownerRef) : owner(ownerRef) {}
+        void TimerFired() override { owner.OnRetireTimerFired(); }
+
+        DefaultWebRTCTransportProviderDelegate & owner;
+    };
+
     void OnPeerLocalDescription(uint16_t sessionId, WebRTC::SdpType type, CharSpan sdp);
     void OnPeerLocalCandidate(uint16_t sessionId, const WebRTC::IceCandidate & candidate);
     void OnPeerConnected(uint16_t sessionId);
@@ -247,6 +274,8 @@ private:
     void OnSessionTimeout(uint16_t sessionId);
     void OnPendingEndTimerFired(uint16_t sessionId);
     void OnSignalTimerFired(uint16_t sessionId);
+    void OnRetireTimerFired();
+    void DrainRetiredSessions();
     void StartDeferredOffer(uint16_t sessionId);
 
     void SendLocalDescription(uint16_t sessionId, WebRTC::SdpType type, CharSpan sdp);
@@ -264,12 +293,17 @@ private:
     CHIP_ERROR AcquireStreams(const std::vector<uint16_t> & audioStreams, const std::vector<uint16_t> & videoStreams);
     void ReleaseStreams(const std::vector<uint16_t> & audioStreams, const std::vector<uint16_t> & videoStreams);
 
+    Session * InsertSession(std::unique_ptr<Session> session);
     Session * FindSession(uint16_t sessionId);
     static void PopulateOutSession(const Session & session, WebRTCSessionStruct & outSession);
 
     Context mContext;
     WebRTCTransportProviderCluster * mProviderCluster = nullptr;
-    std::unordered_map<uint16_t, std::unique_ptr<Session>> mSessions;
+    std::vector<std::unique_ptr<Session>> mSessions;
+    std::vector<std::unique_ptr<Session>> mRetiredSessions;
+    RetireTimer mRetireTimer;
+    uint32_t mPeerEventDepth   = 0;
+    bool mRetireTimerScheduled = false;
 };
 
 } // namespace WebRTCTransportProvider

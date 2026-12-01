@@ -40,7 +40,7 @@ public:
 
 struct LoggingCameraBackends
 {
-    LoggingCameraMediaController mediaController{ "Camera", /* snapshotOnly = */ false };
+    LoggingCameraMediaController mediaController{ "Camera", LoggingCameraMediaController::Mode::kFull };
     NullPeerConnectionFactory peerFactory;
 };
 

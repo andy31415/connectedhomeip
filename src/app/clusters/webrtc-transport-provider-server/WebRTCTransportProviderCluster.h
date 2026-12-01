@@ -51,6 +51,8 @@ public:
         mAudioStreams(std::move(other.mAudioStreams))
     {
         RebindStreamLists();
+        other.videoStreams.ClearValue();
+        other.audioStreams.ClearValue();
     }
 
     WebRTCSessionStorage & operator=(const WebRTCSessionStorage & other)
@@ -67,6 +69,8 @@ public:
             mVideoStreams                             = std::move(other.mVideoStreams);
             mAudioStreams                             = std::move(other.mAudioStreams);
             RebindStreamLists();
+            other.videoStreams.ClearValue();
+            other.audioStreams.ClearValue();
         }
         return *this;
     }

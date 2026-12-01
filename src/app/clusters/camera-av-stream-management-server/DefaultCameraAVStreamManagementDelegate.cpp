@@ -60,6 +60,60 @@ DefaultCameraAVStreamManagementDelegate::DefaultCameraAVStreamManagementDelegate
     }
 }
 
+DefaultCameraAVStreamManagementDelegate::~DefaultCameraAVStreamManagementDelegate()
+{
+    Shutdown();
+}
+
+void DefaultCameraAVStreamManagementDelegate::Shutdown()
+{
+    for (auto & entry : mVideoStreams)
+    {
+        if (entry.isStarted)
+        {
+            LogErrorOnFailure(mMediaController.StopVideoStream(entry.params.videoStreamID));
+            entry.isStarted = false;
+        }
+        entry.isAllocated = false;
+    }
+
+    for (auto & entry : mAudioStreams)
+    {
+        if (entry.isStarted)
+        {
+            LogErrorOnFailure(mMediaController.StopAudioStream(entry.params.audioStreamID));
+            entry.isStarted = false;
+        }
+        entry.isAllocated = false;
+    }
+
+    for (uint16_t streamId : mStartedSnapshotStreamIds)
+    {
+        LogErrorOnFailure(mMediaController.StopSnapshotStream(streamId));
+    }
+    mStartedSnapshotStreamIds.clear();
+}
+
+bool DefaultCameraAVStreamManagementDelegate::IsSnapshotStreamStarted(uint16_t streamId) const
+{
+    return std::find(mStartedSnapshotStreamIds.begin(), mStartedSnapshotStreamIds.end(), streamId) !=
+        mStartedSnapshotStreamIds.end();
+}
+
+void DefaultCameraAVStreamManagementDelegate::MarkSnapshotStreamStarted(uint16_t streamId)
+{
+    if (!IsSnapshotStreamStarted(streamId))
+    {
+        mStartedSnapshotStreamIds.push_back(streamId);
+    }
+}
+
+void DefaultCameraAVStreamManagementDelegate::MarkSnapshotStreamStopped(uint16_t streamId)
+{
+    mStartedSnapshotStreamIds.erase(std::remove(mStartedSnapshotStreamIds.begin(), mStartedSnapshotStreamIds.end(), streamId),
+                                    mStartedSnapshotStreamIds.end());
+}
+
 bool DefaultCameraAVStreamManagementDelegate::IsVideoStreamCompatible(const VideoStreamStruct & candidate,
                                                                       const VideoStreamStruct & requested)
 {
@@ -206,11 +260,14 @@ void DefaultCameraAVStreamManagementDelegate::OnVideoStreamAllocated(const Video
     case StreamAllocationAction::kModification:
         if (it != mVideoStreams.end() && it->isAllocated)
         {
-            CHIP_ERROR stopErr = mMediaController.StopVideoStream(allocatedStream.videoStreamID);
-            if (stopErr != CHIP_NO_ERROR)
+            if (it->isStarted)
             {
-                ChipLogError(Camera, "AVSM delegate: StopVideoStream(%u) during modify failed: %" CHIP_ERROR_FORMAT,
-                             allocatedStream.videoStreamID, stopErr.Format());
+                CHIP_ERROR stopErr = mMediaController.StopVideoStream(allocatedStream.videoStreamID);
+                if (stopErr != CHIP_NO_ERROR)
+                {
+                    ChipLogError(Camera, "AVSM delegate: StopVideoStream(%u) during modify failed: %" CHIP_ERROR_FORMAT,
+                                 allocatedStream.videoStreamID, stopErr.Format());
+                }
             }
             CHIP_ERROR startErr = mMediaController.StartVideoStream(allocatedStream);
             if (startErr != CHIP_NO_ERROR)
@@ -418,16 +475,27 @@ Status DefaultCameraAVStreamManagementDelegate::SnapshotStreamAllocate(const Sna
                                                 updated.maxResolution.height != existing.maxResolution.height);
                 if (resolutionChanged)
                 {
-                    if (mMediaController.StopSnapshotStream(outStreamID) != CHIP_NO_ERROR)
+                    if (IsSnapshotStreamStarted(outStreamID))
                     {
-                        return Status::Failure;
+                        if (mMediaController.StopSnapshotStream(outStreamID) != CHIP_NO_ERROR)
+                        {
+                            return Status::Failure;
+                        }
+                        MarkSnapshotStreamStopped(outStreamID);
                     }
                     if (mMediaController.StartSnapshotStream(updated) != CHIP_NO_ERROR)
                     {
-                        // Best-effort restore of previous stream configuration on restart failure.
-                        LogErrorOnFailure(mMediaController.StartSnapshotStream(existing));
+                        if (mMediaController.StartSnapshotStream(existing) == CHIP_NO_ERROR)
+                        {
+                            MarkSnapshotStreamStarted(outStreamID);
+                        }
+                        else
+                        {
+                            ChipLogError(Camera, "AVSM delegate: rollback StartSnapshotStream(%u) failed", outStreamID);
+                        }
                         return Status::Failure;
                     }
+                    MarkSnapshotStreamStarted(outStreamID);
                 }
                 break;
             }
@@ -476,6 +544,7 @@ Status DefaultCameraAVStreamManagementDelegate::SnapshotStreamAllocate(const Sna
         return Status::Failure;
     }
 
+    MarkSnapshotStreamStarted(newStreamId);
     outStreamID = newStreamId;
     return Status::Success;
 }
@@ -517,11 +586,15 @@ Status DefaultCameraAVStreamManagementDelegate::SnapshotStreamDeallocate(uint16_
         return Status::NotFound;
     }
 
-    CHIP_ERROR err = mMediaController.StopSnapshotStream(streamID);
-    if (err != CHIP_NO_ERROR)
+    if (IsSnapshotStreamStarted(streamID))
     {
-        ChipLogError(Camera, "AVSM delegate: StopSnapshotStream(%u) failed: %" CHIP_ERROR_FORMAT, streamID, err.Format());
-        return Status::Failure;
+        CHIP_ERROR err = mMediaController.StopSnapshotStream(streamID);
+        if (err != CHIP_NO_ERROR)
+        {
+            ChipLogError(Camera, "AVSM delegate: StopSnapshotStream(%u) failed: %" CHIP_ERROR_FORMAT, streamID, err.Format());
+            return Status::Failure;
+        }
+        MarkSnapshotStreamStopped(streamID);
     }
 
     return Status::Success;
@@ -629,6 +702,9 @@ CHIP_ERROR DefaultCameraAVStreamManagementDelegate::PersistentAttributesLoadedCa
     auto * cluster = GetCameraAVStreamManagementCluster();
     VerifyOrReturnError(cluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
 
+    // Stop any previously started streams and clear stale allocation flags before reloading from storage.
+    Shutdown();
+
     NotifyLoadedPrivacyAttributes();
 
     CHIP_ERROR firstErr = CHIP_NO_ERROR;
@@ -644,23 +720,27 @@ CHIP_ERROR DefaultCameraAVStreamManagementDelegate::PersistentAttributesLoadedCa
         auto it = std::find_if(mVideoStreams.begin(), mVideoStreams.end(), [&](const VideoEntry & entry) {
             return entry.params.videoStreamID == persistedStream.videoStreamID;
         });
-        if (it != mVideoStreams.end())
+        if (it == mVideoStreams.end())
         {
-            // Keep isAllocated synchronized with the cluster's persisted list even if hardware restart fails,
-            // so the stream remains deallocatable and its ID cannot be reissued.
-            it->isAllocated = true;
-            CHIP_ERROR err  = mMediaController.StartVideoStream(persistedStream);
-            if (err == CHIP_NO_ERROR)
-            {
-                it->isStarted = true;
-            }
-            else
-            {
-                it->isStarted = false;
-                ChipLogError(Camera, "AVSM delegate: failed to restore video stream %u: %" CHIP_ERROR_FORMAT,
-                             persistedStream.videoStreamID, err.Format());
-                recordError(err);
-            }
+            ChipLogError(Camera, "AVSM delegate: persisted video stream %u not in configured streams",
+                         persistedStream.videoStreamID);
+            recordError(CHIP_ERROR_NOT_FOUND);
+            continue;
+        }
+        // Keep isAllocated synchronized with the cluster's persisted list even if hardware restart fails,
+        // so the stream remains deallocatable and its ID cannot be reissued.
+        it->isAllocated = true;
+        CHIP_ERROR err  = mMediaController.StartVideoStream(persistedStream);
+        if (err == CHIP_NO_ERROR)
+        {
+            it->isStarted = true;
+        }
+        else
+        {
+            it->isStarted = false;
+            ChipLogError(Camera, "AVSM delegate: failed to restore video stream %u: %" CHIP_ERROR_FORMAT,
+                         persistedStream.videoStreamID, err.Format());
+            recordError(err);
         }
     }
     SyncCurrentFrameRate();
@@ -670,28 +750,36 @@ CHIP_ERROR DefaultCameraAVStreamManagementDelegate::PersistentAttributesLoadedCa
         auto it = std::find_if(mAudioStreams.begin(), mAudioStreams.end(), [&](const AudioEntry & entry) {
             return entry.params.audioStreamID == persistedStream.audioStreamID;
         });
-        if (it != mAudioStreams.end())
+        if (it == mAudioStreams.end())
         {
-            it->isAllocated = true;
-            CHIP_ERROR err  = mMediaController.StartAudioStream(persistedStream);
-            if (err == CHIP_NO_ERROR)
-            {
-                it->isStarted = true;
-            }
-            else
-            {
-                it->isStarted = false;
-                ChipLogError(Camera, "AVSM delegate: failed to restore audio stream %u: %" CHIP_ERROR_FORMAT,
-                             persistedStream.audioStreamID, err.Format());
-                recordError(err);
-            }
+            ChipLogError(Camera, "AVSM delegate: persisted audio stream %u not in configured streams",
+                         persistedStream.audioStreamID);
+            recordError(CHIP_ERROR_NOT_FOUND);
+            continue;
+        }
+        it->isAllocated = true;
+        CHIP_ERROR err  = mMediaController.StartAudioStream(persistedStream);
+        if (err == CHIP_NO_ERROR)
+        {
+            it->isStarted = true;
+        }
+        else
+        {
+            it->isStarted = false;
+            ChipLogError(Camera, "AVSM delegate: failed to restore audio stream %u: %" CHIP_ERROR_FORMAT,
+                         persistedStream.audioStreamID, err.Format());
+            recordError(err);
         }
     }
 
     for (const auto & persistedStream : cluster->GetAllocatedSnapshotStreams())
     {
         CHIP_ERROR err = mMediaController.StartSnapshotStream(persistedStream);
-        if (err != CHIP_NO_ERROR)
+        if (err == CHIP_NO_ERROR)
+        {
+            MarkSnapshotStreamStarted(persistedStream.snapshotStreamID);
+        }
+        else
         {
             ChipLogError(Camera, "AVSM delegate: failed to restore snapshot stream %u: %" CHIP_ERROR_FORMAT,
                          persistedStream.snapshotStreamID, err.Format());

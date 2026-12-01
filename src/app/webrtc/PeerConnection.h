@@ -80,6 +80,7 @@ struct SFrameConfig
  *
  * Lifetime: SDP and candidate spans passed into methods or delivered via Events are only valid
  * for the duration of the call; callers and implementations must copy any data they retain.
+ * Events callbacks never synchronously call Close() or destroy the PeerConnection.
  */
 class PeerConnection
 {

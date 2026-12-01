@@ -178,6 +178,7 @@ CHIP_ERROR PopulateAllDevicesDataModelProvider(CommonCaseDeviceServerInitParams 
         .testEventTriggerDelegate = *initParams.testEventTriggerDelegate,
         .identifyDelegate         = gIdentifyDelegate,
         .deviceInfoProvider       = *deviceInfoProvider,
+        .caseSessionManager       = Server::GetInstance().GetCASESessionManager(),
     });
 
     VerifyOrReturnError(!gDeviceType.empty(), CHIP_ERROR_INVALID_ARGUMENT);

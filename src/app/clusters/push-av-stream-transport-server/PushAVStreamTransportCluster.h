@@ -64,6 +64,11 @@ public:
      */
     void SetDelegate(PushAvStreamTransportDelegate * delegate)
     {
+        PushAvStreamTransportDelegate * prev = mLogic.GetDelegate();
+        if (prev != nullptr && prev != delegate)
+        {
+            prev->SetPushAvStreamTransportServer(nullptr);
+        }
         mLogic.SetDelegate(delegate);
         if (delegate != nullptr)
         {

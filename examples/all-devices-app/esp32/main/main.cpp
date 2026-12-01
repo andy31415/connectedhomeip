@@ -302,27 +302,30 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
 #endif // CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
     };
 
-#if CONFIG_ALL_DEVICES_ENABLE_CAMERA
-    {
-        auto & deviceFactory = AppDeviceFactory::GetInstance();
-        if (gDeviceType != "*" && gDeviceType != "aggregator" && (gDeviceType.empty() || !deviceFactory.IsValidDevice(gDeviceType)))
+    auto & deviceFactory          = AppDeviceFactory::GetInstance();
+    auto resolveDefaultDeviceType = [&deviceFactory]() -> std::string {
+        for (const auto & dev : deviceFactory.SupportedDeviceTypes())
         {
-            std::string fallback;
-            for (const auto & dev : deviceFactory.SupportedDeviceTypes())
+            if (dev != "aggregator" && dev != "bridged-node")
             {
-                if (dev != "aggregator" && dev != "bridged-node")
-                {
-                    fallback = dev;
-                    break;
-                }
+                return dev;
             }
-            if (fallback.empty())
-            {
-                fallback = deviceFactory.GetDefaultDevice();
-            }
-            SetActiveDeviceType(std::move(fallback));
         }
+        return deviceFactory.GetDefaultDevice();
+    };
+
+    const bool aggregatorAvailable = deviceFactory.IsValidDevice("aggregator") && deviceFactory.IsValidDevice("bridged-node");
+    if ((gDeviceType == "*" || gDeviceType == "aggregator") && !aggregatorAvailable)
+    {
+        SetActiveDeviceType(resolveDefaultDeviceType());
     }
+    else if (gDeviceType != "*" && gDeviceType != "aggregator" &&
+             (gDeviceType.empty() || !deviceFactory.IsValidDevice(gDeviceType)))
+    {
+        SetActiveDeviceType(resolveDefaultDeviceType());
+    }
+
+#if CONFIG_ALL_DEVICES_ENABLE_CAMERA
     const bool enableCameraRootFeatures = (gDeviceType == "camera" || gDeviceType == "*" || gDeviceType == "aggregator");
     using CameraRootNode                = RootNodeWith<WifiFeature, PowerSourceFeature, TimeSynchronizationFeature, TlsFeature>;
     gRootNode                           = std::make_unique<CameraRootNode>(
@@ -359,7 +362,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         return nullptr;
     }
 
-    AppDeviceFactory::GetInstance().Init(AppDeviceFactory::Context{
+    deviceFactory.Init(AppDeviceFactory::Context{
         .groupDataProvider        = gGroupDataProvider,
         .fabricTable              = Server::GetInstance().GetFabricTable(),
         .timerDelegate            = gTimerDelegate,
@@ -374,9 +377,9 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         .testEventTriggerDelegate = *testEventTriggerDelegate,
         .identifyDelegate         = gIdentifyDelegate,
         .deviceInfoProvider       = gExampleDeviceInfoProvider,
+        .caseSessionManager       = Server::GetInstance().GetCASESessionManager(),
     });
 
-    auto & deviceFactory = AppDeviceFactory::GetInstance();
     gConstructedDevices.clear();
 
     DynamicEndpointIdAllocator endpointIdAllocator;
@@ -384,7 +387,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
 
     if (gDeviceType == "*" || gDeviceType == "aggregator")
     {
-        if (deviceFactory.IsValidDevice("aggregator") && deviceFactory.IsValidDevice("bridged-node"))
+        if (aggregatorAvailable)
         {
             auto aggregator = deviceFactory.Create("aggregator");
             if (aggregator.device == nullptr)
@@ -473,19 +476,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         }
         else
         {
-            std::string defaultDevName;
-            for (const auto & dev : deviceFactory.SupportedDeviceTypes())
-            {
-                if (dev != "aggregator" && dev != "bridged-node")
-                {
-                    defaultDevName = dev;
-                    break;
-                }
-            }
-            if (defaultDevName.empty())
-            {
-                defaultDevName = deviceFactory.GetDefaultDevice();
-            }
+            std::string defaultDevName = resolveDefaultDeviceType();
             SetActiveDeviceType(defaultDevName);
             auto defaultDevice = deviceFactory.Create(defaultDevName);
             if (defaultDevice.device == nullptr)
@@ -509,20 +500,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
     {
         if (gDeviceType.empty() || !deviceFactory.IsValidDevice(gDeviceType))
         {
-            std::string fallback;
-            for (const auto & dev : deviceFactory.SupportedDeviceTypes())
-            {
-                if (dev != "aggregator" && dev != "bridged-node")
-                {
-                    fallback = dev;
-                    break;
-                }
-            }
-            if (fallback.empty())
-            {
-                fallback = deviceFactory.GetDefaultDevice();
-            }
-            SetActiveDeviceType(std::move(fallback));
+            SetActiveDeviceType(resolveDefaultDeviceType());
         }
         auto device = deviceFactory.Create(gDeviceType);
         if (device.device == nullptr)

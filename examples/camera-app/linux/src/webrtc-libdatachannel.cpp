@@ -458,6 +458,13 @@ public:
         rtc::Candidate remoteCandidate = mid.empty() ? rtc::Candidate(candidate) : rtc::Candidate(candidate, mid);
         if (!HasRemoteDescription())
         {
+            constexpr size_t kMaxHeldRemoteCandidates = 64;
+            if (mHeldRemoteCandidates.size() >= kMaxHeldRemoteCandidates)
+            {
+                ChipLogError(Camera, "Held remote ICE candidate buffer full (%u), dropping candidate",
+                             static_cast<unsigned int>(kMaxHeldRemoteCandidates));
+                return;
+            }
             mHeldRemoteCandidates.push_back(std::move(remoteCandidate));
             return;
         }

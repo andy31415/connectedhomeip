@@ -96,8 +96,13 @@ CHIP_ERROR PushAvStreamTransportServerLogic::Init(AttributePersistenceProvider &
 {
     VerifyOrDie(mCluster != nullptr);
 
-    mAttributeStorage = &attributeStorage;
-    LogErrorOnFailure(LoadCurrentConnections());
+    mAttributeStorage  = &attributeStorage;
+    CHIP_ERROR loadErr = LoadCurrentConnections();
+    if (loadErr == CHIP_ERROR_NO_MEMORY)
+    {
+        return loadErr;
+    }
+    LogErrorOnFailure(loadErr);
     RemoveConnectionsForMissingFabrics(fabricTable);
 
     if (mDelegate != nullptr)
@@ -2151,6 +2156,7 @@ CHIP_ERROR PushAvStreamTransportServerLogic::LoadCurrentConnections()
     TLV::TLVType arrayType;
     ReturnErrorOnFailure(reader.EnterContainer(arrayType));
 
+    std::vector<TransportConfigurationStorage> loadedConnections;
     while ((err = reader.Next()) == CHIP_NO_ERROR)
     {
         // Decode into a temporary DecodableType first.
@@ -2171,16 +2177,19 @@ CHIP_ERROR PushAvStreamTransportServerLogic::LoadCurrentConnections()
         TransportConfigurationStorage connection(decodedTransportConfig.connectionID, transportOptionsStorage);
         connection.transportStatus = decodedTransportConfig.transportStatus;
         connection.fabricIndex     = decodedTransportConfig.fabricIndex;
-        mCurrentConnections.push_back(connection);
+        loadedConnections.push_back(std::move(connection));
     }
 
     VerifyOrReturnError(err == CHIP_ERROR_END_OF_TLV, err);
 
     ReturnErrorOnFailure(reader.ExitContainer(arrayType));
+    ReturnErrorOnFailure(reader.VerifyEndOfContainer());
+
+    mCurrentConnections = std::move(loadedConnections);
 
     ChipLogProgress(Zcl, "Loaded %u CurrentConnections", static_cast<unsigned int>(mCurrentConnections.size()));
 
-    return reader.VerifyEndOfContainer();
+    return CHIP_NO_ERROR;
 }
 
 } // namespace Clusters

@@ -21,10 +21,12 @@
 #include <app/clusters/tls-client-management-server/TLSClientManagementCluster.h>
 #include <app/server-cluster/testing/TestServerClusterContext.h>
 #include <credentials/FabricTable.h>
+#include <lib/support/DefaultStorageKeyAllocator.h>
 #include <lib/support/tests/ExtraPwTestMacros.h>
 #include <pw_unit_test/framework.h>
 
 #include <cstring>
+#include <string>
 
 using namespace chip;
 using namespace chip::app;
@@ -122,11 +124,29 @@ TEST_F(TestDefaultTLSClientManagementDelegate, ProvisionFindMutateRefCountAndRem
 
     ASSERT_SUCCESS(mDelegate.MutateEndpointReferenceCount(kTestEndpoint, kFabricA, endpointId, -5));
     uint8_t refCount = 99;
+    bool fieldsIntact = false;
     ASSERT_SUCCESS(mDelegate.FindProvisionedEndpointByID(kTestEndpoint, kFabricA, endpointId, [&](auto & ep) -> CHIP_ERROR {
-        refCount = ep.referenceCount;
+        refCount     = ep.referenceCount;
+        fieldsIntact = (ep.hostname.data_equal(req.hostname) && ep.port == 443u && ep.caid == 1u);
         return CHIP_NO_ERROR;
     }));
     EXPECT_EQ(refCount, 0u);
+    EXPECT_TRUE(fieldsIntact);
+
+    // Reference count overflow above 255 returns CHIP_ERROR_INVALID_ARGUMENT.
+    ASSERT_SUCCESS(mDelegate.MutateEndpointReferenceCount(kTestEndpoint, kFabricA, endpointId, 127));
+    ASSERT_SUCCESS(mDelegate.MutateEndpointReferenceCount(kTestEndpoint, kFabricA, endpointId, 127));
+    EXPECT_EQ(mDelegate.MutateEndpointReferenceCount(kTestEndpoint, kFabricA, endpointId, 2), CHIP_ERROR_INVALID_ARGUMENT);
+    ASSERT_SUCCESS(mDelegate.MutateEndpointReferenceCount(kTestEndpoint, kFabricA, endpointId, -127));
+    ASSERT_SUCCESS(mDelegate.MutateEndpointReferenceCount(kTestEndpoint, kFabricA, endpointId, -127));
+
+    // Sentinel endpoint ID 0xFFFF is rejected by find/remove/mutate.
+    EXPECT_EQ(mDelegate.FindProvisionedEndpointByID(kTestEndpoint, kFabricA, kUndefinedTlsEndpointId,
+                                                    [](auto &) { return CHIP_NO_ERROR; }),
+              CHIP_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(mDelegate.RemoveProvisionedEndpointByID(kTestEndpoint, kFabricA, kUndefinedTlsEndpointId), Status::ConstraintError);
+    EXPECT_EQ(mDelegate.MutateEndpointReferenceCount(kTestEndpoint, kFabricA, kUndefinedTlsEndpointId, 1),
+              CHIP_ERROR_INVALID_ARGUMENT);
 
     EXPECT_EQ(mDelegate.RemoveProvisionedEndpointByID(kTestEndpoint, kFabricA, endpointId), Status::Success);
     EXPECT_SUCCESS(mDelegate.RootCertCanBeRemoved(kTestEndpoint, kFabricA, 1));
@@ -134,7 +154,8 @@ TEST_F(TestDefaultTLSClientManagementDelegate, ProvisionFindMutateRefCountAndRem
 
 TEST_F(TestDefaultTLSClientManagementDelegate, RemoveFabricUsesClusterProviderAndShutdownReinitWorks)
 {
-    const char * kHost = "stream.example.com";
+    constexpr FabricIndex kFabricB = 2;
+    const char * kHost             = "stream.example.com";
     Commands::ProvisionEndpoint::DecodableType req;
     req.hostname = ByteSpan(reinterpret_cast<const uint8_t *>(kHost), strlen(kHost));
     req.port     = 8443;
@@ -142,8 +163,10 @@ TEST_F(TestDefaultTLSClientManagementDelegate, RemoveFabricUsesClusterProviderAn
     req.ccdid.SetNull();
     req.endpointID.SetNull();
 
-    uint16_t endpointId = 0;
-    ASSERT_TRUE(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, endpointId).IsSuccess());
+    uint16_t endpointIdA = 0;
+    ASSERT_TRUE(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, endpointIdA).IsSuccess());
+    uint16_t endpointIdB = 0;
+    ASSERT_TRUE(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricB, req, endpointIdB).IsSuccess());
 
     // Shutdown + re-Startup verifies Finish() cleanly releases storage state.
     mCluster->Shutdown(ClusterShutdownType::kClusterShutdown);
@@ -156,15 +179,87 @@ TEST_F(TestDefaultTLSClientManagementDelegate, RemoveFabricUsesClusterProviderAn
     }));
     EXPECT_EQ(countBefore, 1u);
 
-    // RemoveFabric obtains DataModel::Provider from TLSClientManagementCluster context.
+    // RemoveFabric removes fabric A endpoints while preserving fabric B endpoints.
     mDelegate.RemoveFabric(kFabricA);
 
-    size_t countAfter = 0;
+    size_t countAfterA = 0;
     ASSERT_SUCCESS(mDelegate.ForEachEndpoint(kTestEndpoint, kFabricA, [&](auto &) -> CHIP_ERROR {
-        ++countAfter;
+        ++countAfterA;
         return CHIP_NO_ERROR;
     }));
-    EXPECT_EQ(countAfter, 0u);
+    EXPECT_EQ(countAfterA, 0u);
+
+    size_t countAfterB = 0;
+    ASSERT_SUCCESS(mDelegate.ForEachEndpoint(kTestEndpoint, kFabricB, [&](auto &) -> CHIP_ERROR {
+        ++countAfterB;
+        return CHIP_NO_ERROR;
+    }));
+    EXPECT_EQ(countAfterB, 1u);
+    EXPECT_EQ(mDelegate.RemoveProvisionedEndpointByID(kTestEndpoint, kFabricB, endpointIdB), Status::Success);
+}
+
+TEST_F(TestDefaultTLSClientManagementDelegate, ProvisionRollsBackOnGlobalDataSaveFailure)
+{
+    class RejectGlobalSaveStorage : public PersistentStorageDelegate
+    {
+    public:
+        RejectGlobalSaveStorage(PersistentStorageDelegate & inner, std::string blockedKey) :
+            mInner(inner), mBlockedKey(std::move(blockedKey))
+        {}
+
+        CHIP_ERROR SyncGetKeyValue(const char * key, void * buffer, uint16_t & size) override
+        {
+            return mInner.SyncGetKeyValue(key, buffer, size);
+        }
+        CHIP_ERROR SyncSetKeyValue(const char * key, const void * value, uint16_t size) override
+        {
+            if (mBlockedKey == key)
+            {
+                return CHIP_ERROR_PERSISTED_STORAGE_FAILED;
+            }
+            return mInner.SyncSetKeyValue(key, value, size);
+        }
+        CHIP_ERROR SyncDeleteKeyValue(const char * key) override { return mInner.SyncDeleteKeyValue(key); }
+
+    private:
+        PersistentStorageDelegate & mInner;
+        std::string mBlockedKey;
+    };
+
+    mCluster->Shutdown(ClusterShutdownType::kClusterShutdown);
+    TestPersistentStorageDelegate backingStorage;
+    auto globalKey = DefaultStorageKeyAllocator::TlsClientEndpointGlobalDataKey(kTestEndpoint);
+    RejectGlobalSaveStorage rejectingStorage(backingStorage, globalKey.KeyName());
+
+    ServerClusterContext ctx{
+        .provider           = mProvider,
+        .storage            = rejectingStorage,
+        .attributeStorage   = mTestContext.AttributePersistenceProvider(),
+        .interactionContext = mTestContext.ImContext(),
+    };
+    ASSERT_SUCCESS(mCluster->Startup(ctx));
+
+    const char * kHost = "rollback.example.com";
+    Commands::ProvisionEndpoint::DecodableType req;
+    req.hostname = ByteSpan(reinterpret_cast<const uint8_t *>(kHost), strlen(kHost));
+    req.port     = 443;
+    req.caid     = 1;
+    req.ccdid.SetNull();
+    req.endpointID.SetNull();
+
+    uint16_t outId = 0x1234;
+    EXPECT_EQ(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, outId), ClusterStatusCode(Status::Failure));
+    EXPECT_EQ(outId, 0x1234u);
+
+    size_t remaining = 0;
+    ASSERT_SUCCESS(mDelegate.ForEachEndpoint(kTestEndpoint, kFabricA, [&](auto &) -> CHIP_ERROR {
+        ++remaining;
+        return CHIP_NO_ERROR;
+    }));
+    EXPECT_EQ(remaining, 0u);
+
+    mCluster->Shutdown(ClusterShutdownType::kClusterShutdown);
+    ASSERT_SUCCESS(mCluster->Startup(*mClusterContext));
 }
 
 TEST_F(TestDefaultTLSClientManagementDelegate, UpdatePreservesRefCountAndValidatesCollisionsAndLimits)

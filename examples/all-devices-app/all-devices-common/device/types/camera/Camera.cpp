@@ -70,6 +70,10 @@ void Camera::DetachDefaultDelegates()
         mDefaultWebRTCDelegate->SetAvsmCluster(nullptr);
         mDefaultWebRTCDelegate->Shutdown();
     }
+    if (mDefaultAvsmDelegate.has_value())
+    {
+        mDefaultAvsmDelegate->Shutdown();
+    }
     if (mRequestorClient.has_value())
     {
         mRequestorClient->CancelAll();

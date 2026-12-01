@@ -163,9 +163,18 @@ CHIP_ERROR ValidateStreamsExist(const std::vector<uint16_t> & requestedIds, cons
     return CHIP_NO_ERROR;
 }
 
+struct PeerEventScope
+{
+    uint32_t & depth;
+    explicit PeerEventScope(uint32_t & d) : depth(d) { ++depth; }
+    ~PeerEventScope() { --depth; }
+};
+
 } // namespace
 
-DefaultWebRTCTransportProviderDelegate::DefaultWebRTCTransportProviderDelegate(Context context) : mContext(std::move(context)) {}
+DefaultWebRTCTransportProviderDelegate::DefaultWebRTCTransportProviderDelegate(Context context) :
+    mContext(std::move(context)), mRetireTimer(*this)
+{}
 
 DefaultWebRTCTransportProviderDelegate::~DefaultWebRTCTransportProviderDelegate()
 {
@@ -176,27 +185,60 @@ void DefaultWebRTCTransportProviderDelegate::Shutdown()
 {
     std::vector<uint16_t> sessionIds;
     sessionIds.reserve(mSessions.size());
-    for (const auto & [id, session] : mSessions)
+    for (const auto & session : mSessions)
     {
-        sessionIds.push_back(id);
+        sessionIds.push_back(session->sessionId);
     }
 
     for (uint16_t sessionId : sessionIds)
     {
         CleanupSession(sessionId);
     }
+
+    if (mPeerEventDepth == 0)
+    {
+        mContext.timerDelegate.CancelTimer(&mRetireTimer);
+        mRetireTimerScheduled = false;
+        DrainRetiredSessions();
+    }
+}
+
+DefaultWebRTCTransportProviderDelegate::Session *
+DefaultWebRTCTransportProviderDelegate::InsertSession(std::unique_ptr<Session> session)
+{
+    Session * raw = session.get();
+    mSessions.push_back(std::move(session));
+    return raw;
 }
 
 DefaultWebRTCTransportProviderDelegate::Session * DefaultWebRTCTransportProviderDelegate::FindSession(uint16_t sessionId)
 {
-    auto it = mSessions.find(sessionId);
-    return (it != mSessions.end()) ? it->second.get() : nullptr;
+    for (const auto & session : mSessions)
+    {
+        if (session->sessionId == sessionId)
+        {
+            return session.get();
+        }
+    }
+    return nullptr;
+}
+
+bool DefaultWebRTCTransportProviderDelegate::HasSession(uint16_t sessionId) const
+{
+    for (const auto & session : mSessions)
+    {
+        if (session->sessionId == sessionId)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 size_t DefaultWebRTCTransportProviderDelegate::ActiveSessionCount() const
 {
     size_t count = 0;
-    for (const auto & [id, session] : mSessions)
+    for (const auto & session : mSessions)
     {
         if (session->state != SessionState::kPendingEnd)
         {
@@ -209,7 +251,7 @@ size_t DefaultWebRTCTransportProviderDelegate::ActiveSessionCount() const
 size_t DefaultWebRTCTransportProviderDelegate::PendingEndSessionCount() const
 {
     size_t count = 0;
-    for (const auto & [id, session] : mSessions)
+    for (const auto & session : mSessions)
     {
         if (session->state == SessionState::kPendingEnd)
         {
@@ -281,9 +323,8 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleSolicitOffer(const Offe
         session->state            = SessionState::kPendingEnd;
         session->pendingEndReason = WebRTCEndReasonEnum::kOutOfResources;
 
-        Session * rawSession      = session.get();
-        mSessions[args.sessionId] = std::move(session);
-        CHIP_ERROR timerErr       = mContext.timerDelegate.StartTimer(&rawSession->pendingEndTimer, System::Clock::kZero);
+        Session * rawSession = InsertSession(std::move(session));
+        CHIP_ERROR timerErr  = mContext.timerDelegate.StartTimer(&rawSession->pendingEndTimer, System::Clock::kZero);
         if (timerErr != CHIP_NO_ERROR)
         {
             CleanupSession(args.sessionId);
@@ -331,18 +372,17 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleSolicitOffer(const Offe
             deferred.sFrameKid.assign(args.sFrameConfig.Value().kid.begin(), args.sFrameConfig.Value().kid.end());
         }
 
-        outDeferredOffer             = true;
         session->state               = SessionState::kDeferredOffer;
         session->deferredOfferParams = std::move(deferred);
 
-        Session * rawSession      = session.get();
-        mSessions[args.sessionId] = std::move(session);
-        CHIP_ERROR timerErr       = mContext.timerDelegate.StartTimer(&rawSession->signalTimer, System::Clock::kZero);
+        Session * rawSession = InsertSession(std::move(session));
+        CHIP_ERROR timerErr  = mContext.timerDelegate.StartTimer(&rawSession->signalTimer, System::Clock::kZero);
         if (timerErr != CHIP_NO_ERROR)
         {
             CleanupSession(args.sessionId);
             return timerErr;
         }
+        outDeferredOffer = true;
         if (mContext.connectionTimeoutSeconds > 0)
         {
             LogErrorOnFailure(mContext.timerDelegate.StartTimer(&rawSession->timeoutTimer,
@@ -386,8 +426,7 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleSolicitOffer(const Offe
     }
     session->streamsAcquired = true;
 
-    Session * rawSession            = session.get();
-    mSessions[args.sessionId]       = std::move(session);
+    Session * rawSession            = InsertSession(std::move(session));
     rawSession->state               = SessionState::kWaitingLocalOffer;
     rawSession->deferSignalDispatch = true;
 
@@ -410,7 +449,12 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleSolicitOffer(const Offe
     live->deferSignalDispatch = false;
     if (live->pendingLocalDescription.has_value())
     {
-        LogErrorOnFailure(mContext.timerDelegate.StartTimer(&live->signalTimer, System::Clock::kZero));
+        CHIP_ERROR timerErr = mContext.timerDelegate.StartTimer(&live->signalTimer, System::Clock::kZero);
+        if (timerErr != CHIP_NO_ERROR)
+        {
+            CleanupSession(args.sessionId);
+            return timerErr;
+        }
     }
 
     PopulateOutSession(*live, outSession);
@@ -432,8 +476,42 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideOffer(const Prov
                                 existing->state != SessionState::kDeferredOffer,
                             CHIP_ERROR_INCORRECT_STATE);
 
-        std::vector<uint16_t> newVideoStreams = args.videoStreams.HasValue() ? args.videoStreams.Value() : existing->videoStreams;
-        std::vector<uint16_t> newAudioStreams = args.audioStreams.HasValue() ? args.audioStreams.Value() : existing->audioStreams;
+        std::vector<uint16_t> newVideoStreams = existing->videoStreams;
+        if (args.videoStreams.HasValue())
+        {
+            if (!args.videoStreams.Value().empty())
+            {
+                newVideoStreams = args.videoStreams.Value();
+            }
+            else if (existing->videoStreams.empty())
+            {
+                Optional<std::vector<uint16_t>> autoVideo(std::vector<uint16_t>{});
+                Optional<std::vector<uint16_t>> noAudio;
+                if (ValidateStreamUsage(existing->streamUsage, autoVideo, noAudio) == CHIP_NO_ERROR && autoVideo.HasValue())
+                {
+                    newVideoStreams = std::move(autoVideo.Value());
+                }
+            }
+        }
+
+        std::vector<uint16_t> newAudioStreams = existing->audioStreams;
+        if (args.audioStreams.HasValue())
+        {
+            if (!args.audioStreams.Value().empty())
+            {
+                newAudioStreams = args.audioStreams.Value();
+            }
+            else if (existing->audioStreams.empty())
+            {
+                Optional<std::vector<uint16_t>> noVideo;
+                Optional<std::vector<uint16_t>> autoAudio(std::vector<uint16_t>{});
+                if (ValidateStreamUsage(existing->streamUsage, noVideo, autoAudio) == CHIP_NO_ERROR && autoAudio.HasValue())
+                {
+                    newAudioStreams = std::move(autoAudio.Value());
+                }
+            }
+        }
+
         const bool streamsChanged = (newVideoStreams != existing->videoStreams || newAudioStreams != existing->audioStreams);
 
         if (streamsChanged)
@@ -445,6 +523,25 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideOffer(const Prov
         existing->deferSignalDispatch       = true;
         existing->localDescriptionSent      = false;
         existing->pendingLocalDescription.reset();
+
+        auto rollbackReOffer = [&]() {
+            bool shouldFlushCandidates = false;
+            if (Session * live = FindSession(args.sessionId))
+            {
+                live->deferSignalDispatch  = false;
+                live->localDescriptionSent = prevLocalDescriptionSent;
+                live->pendingLocalDescription.reset();
+                shouldFlushCandidates = live->localDescriptionSent && !live->pendingLocalCandidates.empty();
+            }
+            if (streamsChanged)
+            {
+                ReleaseStreams(newAudioStreams, newVideoStreams);
+            }
+            if (shouldFlushCandidates)
+            {
+                FlushPendingCandidates(args.sessionId);
+            }
+        };
 
         CHIP_ERROR err =
             existing->peerConnection->SetRemoteDescription(WebRTC::SdpType::kOffer, CharSpan(args.sdp.data(), args.sdp.size()));
@@ -463,16 +560,7 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideOffer(const Prov
 
         if (err != CHIP_NO_ERROR)
         {
-            if (Session * live = FindSession(args.sessionId))
-            {
-                live->deferSignalDispatch  = false;
-                live->localDescriptionSent = prevLocalDescriptionSent;
-                live->pendingLocalDescription.reset();
-            }
-            if (streamsChanged)
-            {
-                ReleaseStreams(newAudioStreams, newVideoStreams);
-            }
+            rollbackReOffer();
             return err;
         }
 
@@ -484,6 +572,17 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideOffer(const Prov
                 ReleaseStreams(newAudioStreams, newVideoStreams);
             }
             return CHIP_ERROR_INCORRECT_STATE;
+        }
+
+        if (live->pendingLocalDescription.has_value())
+        {
+            mContext.timerDelegate.CancelTimer(&live->signalTimer);
+            CHIP_ERROR timerErr = mContext.timerDelegate.StartTimer(&live->signalTimer, System::Clock::kZero);
+            if (timerErr != CHIP_NO_ERROR)
+            {
+                rollbackReOffer();
+                return timerErr;
+            }
         }
 
         if (streamsChanged)
@@ -507,11 +606,6 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideOffer(const Prov
 
         live = FindSession(args.sessionId);
         VerifyOrReturnError(live != nullptr, CHIP_ERROR_INCORRECT_STATE);
-
-        if (live->pendingLocalDescription.has_value())
-        {
-            LogErrorOnFailure(mContext.timerDelegate.StartTimer(&live->signalTimer, System::Clock::kZero));
-        }
 
         // Preserve existing originatingEndpointId and streamUsage on re-offer.
         PopulateOutSession(*live, outSession);
@@ -572,8 +666,7 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideOffer(const Prov
     }
     session->streamsAcquired = true;
 
-    Session * rawSession            = session.get();
-    mSessions[args.sessionId]       = std::move(session);
+    Session * rawSession            = InsertSession(std::move(session));
     rawSession->state               = SessionState::kWaitingLocalAnswer;
     rawSession->deferSignalDispatch = true;
 
@@ -608,7 +701,12 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideOffer(const Prov
     live->deferSignalDispatch = false;
     if (live->pendingLocalDescription.has_value())
     {
-        LogErrorOnFailure(mContext.timerDelegate.StartTimer(&live->signalTimer, System::Clock::kZero));
+        CHIP_ERROR timerErr = mContext.timerDelegate.StartTimer(&live->signalTimer, System::Clock::kZero);
+        if (timerErr != CHIP_NO_ERROR)
+        {
+            CleanupSession(args.sessionId);
+            return timerErr;
+        }
     }
 
     PopulateOutSession(*live, outSession);
@@ -637,13 +735,12 @@ CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideAnswer(uint16_t 
     ReturnErrorOnFailure(
         session->peerConnection->SetRemoteDescription(WebRTC::SdpType::kAnswer, CharSpan(sdpAnswer.data(), sdpAnswer.size())));
 
-    if (Session * live = FindSession(sessionId))
-    {
-        live->hasRemoteDescription = true;
-        live->receivedRemoteAnswer = true;
-        live->state                = SessionState::kActive;
-        LogErrorOnFailure(FlushPendingRemoteCandidates(sessionId));
-    }
+    Session * live = FindSession(sessionId);
+    VerifyOrReturnError(live != nullptr, CHIP_ERROR_INCORRECT_STATE);
+    live->hasRemoteDescription = true;
+    live->receivedRemoteAnswer = true;
+    live->state                = SessionState::kActive;
+    LogErrorOnFailure(FlushPendingRemoteCandidates(sessionId));
 
     return CHIP_NO_ERROR;
 }
@@ -917,6 +1014,7 @@ void DefaultWebRTCTransportProviderDelegate::OnCommandResult(uint16_t sessionId,
 
 void DefaultWebRTCTransportProviderDelegate::OnPeerLocalDescription(uint16_t sessionId, WebRTC::SdpType type, CharSpan sdp)
 {
+    PeerEventScope eventScope(mPeerEventDepth);
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
 
@@ -1044,9 +1142,10 @@ void DefaultWebRTCTransportProviderDelegate::StartDeferredOffer(uint16_t session
     }
     if (err == CHIP_NO_ERROR)
     {
-        session->streamsAcquired = true;
-        session->state           = SessionState::kWaitingLocalOffer;
-        err                      = session->peerConnection->CreateOffer();
+        session->streamsAcquired     = true;
+        session->state               = SessionState::kWaitingLocalOffer;
+        session->deferSignalDispatch = true;
+        err                          = session->peerConnection->CreateOffer();
     }
     if (err != CHIP_NO_ERROR)
     {
@@ -1055,6 +1154,23 @@ void DefaultWebRTCTransportProviderDelegate::StartDeferredOffer(uint16_t session
         CleanupSession(sessionId);
         LogErrorOnFailure(
             mContext.requestorClient.SendEnd(peer, endpoint, sessionId, WebRTCEndReasonEnum::kOutOfResources, nullptr));
+        return;
+    }
+
+    Session * live = FindSession(sessionId);
+    if (live == nullptr)
+    {
+        LogErrorOnFailure(
+            mContext.requestorClient.SendEnd(peer, endpoint, sessionId, WebRTCEndReasonEnum::kOutOfResources, nullptr));
+        return;
+    }
+
+    live->deferSignalDispatch = false;
+    if (live->pendingLocalDescription.has_value())
+    {
+        PendingLocalDescription pending = std::move(*live->pendingLocalDescription);
+        live->pendingLocalDescription.reset();
+        SendLocalDescription(sessionId, pending.type, CharSpan(pending.sdp.data(), pending.sdp.size()));
     }
 }
 
@@ -1077,8 +1193,34 @@ void DefaultWebRTCTransportProviderDelegate::OnSignalTimerFired(uint16_t session
     }
 }
 
+void DefaultWebRTCTransportProviderDelegate::OnRetireTimerFired()
+{
+    mRetireTimerScheduled = false;
+    DrainRetiredSessions();
+}
+
+void DefaultWebRTCTransportProviderDelegate::DrainRetiredSessions()
+{
+    if (mPeerEventDepth > 0 || mRetiredSessions.empty())
+    {
+        return;
+    }
+
+    std::vector<std::unique_ptr<Session>> toDestroy;
+    toDestroy.swap(mRetiredSessions);
+    for (auto & session : toDestroy)
+    {
+        if (session->peerConnection != nullptr)
+        {
+            session->peerConnection->Close();
+            session->peerConnection.reset();
+        }
+    }
+}
+
 void DefaultWebRTCTransportProviderDelegate::OnPeerLocalCandidate(uint16_t sessionId, const WebRTC::IceCandidate & candidate)
 {
+    PeerEventScope eventScope(mPeerEventDepth);
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
 
@@ -1105,6 +1247,7 @@ void DefaultWebRTCTransportProviderDelegate::OnPeerLocalCandidate(uint16_t sessi
 
 void DefaultWebRTCTransportProviderDelegate::OnPeerConnected(uint16_t sessionId)
 {
+    PeerEventScope eventScope(mPeerEventDepth);
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
 
@@ -1113,6 +1256,7 @@ void DefaultWebRTCTransportProviderDelegate::OnPeerConnected(uint16_t sessionId)
 
 void DefaultWebRTCTransportProviderDelegate::OnPeerClosed(uint16_t sessionId)
 {
+    PeerEventScope eventScope(mPeerEventDepth);
     VerifyOrReturn(FindSession(sessionId) != nullptr);
     CleanupSession(sessionId);
 }
@@ -1247,11 +1391,11 @@ void DefaultWebRTCTransportProviderDelegate::EndSessionsMatching(Predicate && pr
     };
 
     std::vector<Target> targets;
-    for (const auto & [id, session] : mSessions)
+    for (const auto & session : mSessions)
     {
         if (predicate(*session))
         {
-            targets.push_back({ id, session->peer, session->originatingEndpointId });
+            targets.push_back({ session->sessionId, session->peer, session->originatingEndpointId });
         }
     }
 
@@ -1264,25 +1408,21 @@ void DefaultWebRTCTransportProviderDelegate::EndSessionsMatching(Predicate && pr
 
 void DefaultWebRTCTransportProviderDelegate::CleanupSession(uint16_t sessionId)
 {
-    auto it = mSessions.find(sessionId);
+    auto it = std::find_if(mSessions.begin(), mSessions.end(),
+                           [sessionId](const std::unique_ptr<Session> & s) { return s->sessionId == sessionId; });
     if (it == mSessions.end())
     {
         return;
     }
 
-    std::unique_ptr<Session> session = std::move(it->second);
+    std::unique_ptr<Session> session = std::move(*it);
     mSessions.erase(it);
+    session->events.active = false;
 
     mContext.timerDelegate.CancelTimer(&session->timeoutTimer);
     mContext.timerDelegate.CancelTimer(&session->pendingEndTimer);
     mContext.timerDelegate.CancelTimer(&session->signalTimer);
     mContext.requestorClient.CancelForSession(sessionId);
-
-    if (session->peerConnection != nullptr)
-    {
-        session->peerConnection->Close();
-        session->peerConnection.reset();
-    }
 
     if (session->streamsAcquired)
     {
@@ -1294,6 +1434,28 @@ void DefaultWebRTCTransportProviderDelegate::CleanupSession(uint16_t sessionId)
     {
         mProviderCluster->RemoveSession(sessionId);
     }
+
+    // Never call PeerConnection::Close() or destroy EventsAdapter while inside an Events callback.
+    if (mPeerEventDepth > 0)
+    {
+        mRetiredSessions.push_back(std::move(session));
+        if (!mRetireTimerScheduled)
+        {
+            if (mContext.timerDelegate.StartTimer(&mRetireTimer, System::Clock::kZero) == CHIP_NO_ERROR)
+            {
+                mRetireTimerScheduled = true;
+            }
+        }
+        return;
+    }
+
+    if (session->peerConnection != nullptr)
+    {
+        session->peerConnection->Close();
+        session->peerConnection.reset();
+    }
+
+    DrainRetiredSessions();
 }
 
 CHIP_ERROR DefaultWebRTCTransportProviderDelegate::AcquireStreams(const std::vector<uint16_t> & audioStreams,

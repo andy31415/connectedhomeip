@@ -71,8 +71,8 @@ Camera::Config LoggingCamera::DefaultConfig()
     config.maxContentBufferSize         = kDefaultMaxContentBufferSize;
     config.microphoneCapabilities       = { 1, Span<const AudioCodecEnum>(kSupportedAudioCodecs),
                                             Span<const uint32_t>(kSupportedSampleRates), Span<const uint8_t>(kSupportedBitDepths) };
-    config.snapshotCapabilities         = {
-        { { kDefaultWidth, kDefaultHeight }, kDefaultFrameRate, ImageCodecEnum::kJpeg, false, MakeOptional(false) }
+    config.snapshotCapabilities            = {
+        { { kDefaultWidth, kDefaultHeight }, kDefaultFrameRate, ImageCodecEnum::kJpeg, false, NullOptional }
     };
     config.maxNetworkBandwidth   = kDefaultMaxNetworkBandwidth;
     config.supportedStreamUsages = { Globals::StreamUsageEnum::kLiveView, Globals::StreamUsageEnum::kRecording };

@@ -66,6 +66,8 @@ CHIP_ERROR SnapshotCamera::Register(chip::EndpointId endpoint, CodeDrivenDataMod
         .endpointId              = endpoint,
         .features                = mConfig.features,
         .optionalAttrs           = mConfig.optionalAttrs,
+        .maxConcurrentEncoders   = mConfig.maxConcurrentEncoders,
+        .maxEncodedPixelRate     = mConfig.maxEncodedPixelRate,
         .nightVisionUsesInfrared = mConfig.nightVisionUsesInfrared,
         .maxContentBufferSize    = mConfig.maxContentBufferSize,
         .snapshotCapabilities    = mConfig.snapshotCapabilities,
@@ -85,6 +87,11 @@ CHIP_ERROR SnapshotCamera::Register(chip::EndpointId endpoint, CodeDrivenDataMod
 
 void SnapshotCamera::Unregister(CodeDrivenDataModelProvider & provider)
 {
+    if (mDefaultAvsmDelegate.has_value())
+    {
+        mDefaultAvsmDelegate->Shutdown();
+    }
+
     UnregisterDescriptor(provider);
     UnregisterAdditionalClusters(provider);
 

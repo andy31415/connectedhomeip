@@ -306,7 +306,7 @@ foreach(_key
     endif()
 endforeach()
 
-if(CONFIG_ALL_DEVICES_ENABLE_CAMERA)
+if(_all_devices_all AND CONFIG_ALL_DEVICES_ENABLE_CAMERA)
     set(ALL_DEVICES_ENABLE_CAMERA 1)
 endif()
 

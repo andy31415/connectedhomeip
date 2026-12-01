@@ -265,6 +265,7 @@ CHIP_ERROR AppTaskBase<Derived>::InitRootNode()
         .testEventTriggerDelegate = *mInitParams.testEventTriggerDelegate,
         .identifyDelegate         = Self().GetIdentifyDelegate(),
         .deviceInfoProvider       = mDeviceInfoProvider,
+        .caseSessionManager       = Server::GetInstance().GetCASESessionManager(),
     });
 
     return CHIP_NO_ERROR;
