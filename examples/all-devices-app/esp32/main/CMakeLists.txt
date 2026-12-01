@@ -130,9 +130,9 @@ endif()
 if (CONFIG_ALL_DEVICES_ENABLE_CAMERA)
     list(APPEND PRIV_INCLUDE_DIRS_LIST "${CMAKE_CURRENT_LIST_DIR}/devices/camera")
     list(APPEND BOARD_SRCS
-        "${CMAKE_CURRENT_LIST_DIR}/devices/camera/Esp32MediaControl.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/devices/camera/CoreS3MediaController.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/devices/camera/Esp32PeerConnection.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/devices/camera/Esp32Camera.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/devices/camera/CoreS3Camera.cpp"
     )
 endif()
 

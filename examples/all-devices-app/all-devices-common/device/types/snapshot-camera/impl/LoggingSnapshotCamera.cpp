@@ -28,6 +28,8 @@ namespace {
 
 constexpr uint32_t kDefaultMaxContentBufferSize = 4096;
 constexpr uint32_t kDefaultMaxNetworkBandwidth  = 10000000;
+constexpr uint16_t kDefaultSnapshotMinWidth     = 320;
+constexpr uint16_t kDefaultSnapshotMinHeight    = 240;
 constexpr uint16_t kDefaultSnapshotWidth        = 640;
 constexpr uint16_t kDefaultSnapshotHeight       = 480;
 constexpr uint16_t kDefaultSnapshotMaxFrameRate = 30;
@@ -37,21 +39,34 @@ constexpr uint16_t kDefaultSnapshotMaxFrameRate = 30;
 SnapshotCamera::Config LoggingSnapshotCamera::DefaultConfig()
 {
     Config config;
-    config.features              = BitFlags<Feature>(Feature::kSnapshot);
-    config.maxContentBufferSize  = kDefaultMaxContentBufferSize;
-    config.maxNetworkBandwidth   = kDefaultMaxNetworkBandwidth;
-    config.snapshotCapabilities  = { { { kDefaultSnapshotWidth, kDefaultSnapshotHeight },
-                                       kDefaultSnapshotMaxFrameRate,
-                                       ImageCodecEnum::kJpeg,
-                                       false,
-                                       MakeOptional(false) } };
-    config.supportedStreamUsages = { StreamUsageEnum::kLiveView };
-    config.streamUsagePriorities = { StreamUsageEnum::kLiveView };
+    config.features                 = BitFlags<Feature>(Feature::kSnapshot);
+    config.maxContentBufferSize     = kDefaultMaxContentBufferSize;
+    config.maxNetworkBandwidth      = kDefaultMaxNetworkBandwidth;
+    config.snapshotCapabilities     = { { { kDefaultSnapshotWidth, kDefaultSnapshotHeight },
+                                          kDefaultSnapshotMaxFrameRate,
+                                          ImageCodecEnum::kJpeg,
+                                          false,
+                                          MakeOptional(false) } };
+    config.supportedStreamUsages    = { StreamUsageEnum::kLiveView };
+    config.streamUsagePriorities    = { StreamUsageEnum::kLiveView };
+    config.availableSnapshotStreams = {
+        { 1,
+          ImageCodecEnum::kJpeg,
+          kDefaultSnapshotMaxFrameRate,
+          { kDefaultSnapshotMinWidth, kDefaultSnapshotMinHeight },
+          { kDefaultSnapshotWidth, kDefaultSnapshotHeight },
+          90,
+          0,
+          false,
+          false,
+          MakeOptional(false),
+          MakeOptional(false) },
+    };
     return config;
 }
 
 LoggingSnapshotCamera::LoggingSnapshotCamera(const Config & config) :
-    LoggingAVStreamManagementDelegate("SnapshotCamera", /* snapshotOnly = */ true), SnapshotCamera(Context{ *this }, config)
+    LoggingCameraMediaController("SnapshotCamera", /* snapshotOnly = */ true), SnapshotCamera(Context{ *this }, config)
 {}
 
 } // namespace app

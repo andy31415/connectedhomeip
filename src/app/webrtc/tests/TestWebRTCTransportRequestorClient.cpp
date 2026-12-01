@@ -33,7 +33,7 @@ namespace {
 
 using namespace chip;
 using namespace chip::app;
-using namespace chip::app::webrtc;
+using namespace chip::app::WebRTC;
 using namespace chip::Protocols::InteractionModel;
 
 const ScopedNodeId kPeerA(0x1111, 1);

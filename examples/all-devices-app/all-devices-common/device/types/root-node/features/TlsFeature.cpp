@@ -34,7 +34,7 @@ CHIP_ERROR TlsFeature::RegisterFeatureClusters(EndpointId endpointId, CodeDriven
 
     VerifyOrReturnError(mContext.maxRootCerts >= 5 && mContext.maxRootCerts <= Tls::kMaxRootCertificatesPerFabric &&
                             mContext.maxClientCerts >= 5 && mContext.maxClientCerts <= Tls::kMaxClientCertificatesPerFabric &&
-                            mContext.maxEndpoints >= 5 && mContext.maxEndpoints <= kMaxProvisionedTlsEndpoints,
+                            mContext.maxEndpoints >= 5 && mContext.maxEndpoints <= Tls::kMaxProvisionedTlsEndpoints,
                         CHIP_ERROR_INVALID_ARGUMENT);
 
     ReturnErrorOnFailure(mCertificateTable.SetEndpoint(endpointId));

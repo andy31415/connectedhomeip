@@ -26,7 +26,13 @@ namespace chip {
 namespace app {
 
 SnapshotCamera::SnapshotCamera(const Context & context, const Config & config) :
-    SingleEndpoint(Span<const DataModel::DeviceTypeEntry>(&Device::Type::kSnapshotCamera, 1)), mContext(context), mConfig(config)
+    SingleEndpoint(Span<const DataModel::DeviceTypeEntry>(&Device::Type::kSnapshotCamera, 1)),
+    mMediaController(&context.mediaController), mConfig(config)
+{}
+
+SnapshotCamera::SnapshotCamera(const DelegateContext & context, const Config & config) :
+    SingleEndpoint(Span<const DataModel::DeviceTypeEntry>(&Device::Type::kSnapshotCamera, 1)),
+    mCustomAvsmDelegate(&context.avsmDelegate), mConfig(config)
 {}
 
 CHIP_ERROR SnapshotCamera::Register(chip::EndpointId endpoint, CodeDrivenDataModelProvider & provider,
@@ -43,8 +49,20 @@ CHIP_ERROR SnapshotCamera::Register(chip::EndpointId endpoint, CodeDrivenDataMod
 
     ReturnErrorOnFailure(RegisterDescriptor(endpoint, provider, composition));
 
+    CameraAVStreamManagementDelegate * avsmDelegate = mCustomAvsmDelegate;
+    if (mMediaController != nullptr)
+    {
+        mDefaultAvsmDelegate.emplace(*mMediaController,
+                                     DefaultCameraAVStreamManagementDelegate::Config{
+                                         .availableSnapshotStreams = mConfig.availableSnapshotStreams,
+                                     });
+        avsmDelegate = &*mDefaultAvsmDelegate;
+    }
+
+    VerifyOrReturnError(avsmDelegate != nullptr, CHIP_ERROR_INCORRECT_STATE);
+
     mCameraAVStreamMgmtCluster.Create(CameraAVStreamManagementCluster::InitArguments{
-        .delegate                = mContext.avsmDelegate,
+        .delegate                = *avsmDelegate,
         .endpointId              = endpoint,
         .features                = mConfig.features,
         .optionalAttrs           = mConfig.optionalAttrs,
@@ -75,6 +93,7 @@ void SnapshotCamera::Unregister(CodeDrivenDataModelProvider & provider)
         LogErrorOnFailure(provider.RemoveCluster(&mCameraAVStreamMgmtCluster.Cluster()));
         mCameraAVStreamMgmtCluster.Destroy();
     }
+    mDefaultAvsmDelegate.reset();
 }
 
 Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster & SnapshotCamera::CameraAVStreamManagementCluster()

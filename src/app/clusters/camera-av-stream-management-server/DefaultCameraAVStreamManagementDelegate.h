@@ -19,7 +19,7 @@
 #pragma once
 
 #include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementCluster.h>
-#include <app/clusters/camera-av-stream-management-server/MediaControl.h>
+#include <app/clusters/camera-av-stream-management-server/CameraMediaController.h>
 #include <app/clusters/camera-av-stream-management-server/PrivacyObserver.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
@@ -35,15 +35,13 @@ namespace Clusters {
 namespace CameraAvStreamManagement {
 
 /**
- * SDK implementation of CameraAVStreamManagementDelegate that owns stream capability
- * matching, reusable-stream lookup, resource checks, and persistent-stream restoration,
- * delegating media start/stop/capture to MediaControl.
+ * Default SDK implementation of CameraAVStreamManagementDelegate that owns stream capability
+ * matching, reusable-stream lookup, resource checks, CurrentFrameRate synchronization, and
+ * persistent-stream restoration, delegating media operations to CameraMediaController.
  */
-class StreamAllocator : public CameraAVStreamManagementDelegate
+class DefaultCameraAVStreamManagementDelegate : public CameraAVStreamManagementDelegate
 {
 public:
-    using PrivacyObserver = CameraAvStreamManagement::PrivacyObserver;
-
     struct Config
     {
         std::vector<VideoStreamStruct> availableVideoStreams;
@@ -52,11 +50,11 @@ public:
         PrivacyObserver * privacyObserver = nullptr;
     };
 
-    StreamAllocator(MediaControl & mediaControl, Config config);
-    ~StreamAllocator() override = default;
+    DefaultCameraAVStreamManagementDelegate(CameraMediaController & mediaController, Config config);
+    ~DefaultCameraAVStreamManagementDelegate() override = default;
 
-    StreamAllocator(const StreamAllocator &)             = delete;
-    StreamAllocator & operator=(const StreamAllocator &) = delete;
+    DefaultCameraAVStreamManagementDelegate(const DefaultCameraAVStreamManagementDelegate &)             = delete;
+    DefaultCameraAVStreamManagementDelegate & operator=(const DefaultCameraAVStreamManagementDelegate &) = delete;
 
     void SetPrivacyObserver(PrivacyObserver * observer) { mPrivacyObserver = observer; }
 
@@ -108,11 +106,13 @@ private:
     static bool IsAudioStreamCompatible(const AudioStreamStruct & candidate, const AudioStreamStruct & requested);
     static bool IsAudioStreamReusable(const AudioStreamStruct & allocated, const AudioStreamStruct & requested);
     static bool IsSnapshotStreamCompatible(const SnapshotStreamStruct & candidate, const SnapshotStreamAllocateArgs & requested);
+    static PrivacyState BuildPrivacyState(const CameraAVStreamManagementCluster & cluster);
 
     CHIP_ERROR AllocateNextSnapshotStreamId(uint16_t & outStreamId) const;
     void NotifyLoadedPrivacyAttributes();
+    void SyncCurrentFrameRate();
 
-    MediaControl & mMediaControl;
+    CameraMediaController & mMediaController;
     PrivacyObserver * mPrivacyObserver = nullptr;
     std::vector<VideoEntry> mVideoStreams;
     std::vector<AudioEntry> mAudioStreams;

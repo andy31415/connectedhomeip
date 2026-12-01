@@ -30,8 +30,9 @@
 namespace chip {
 namespace app {
 namespace Clusters {
+namespace Tls {
 
-inline constexpr uint16_t kUndefinedTlsEndpointId   = 0xffff;
+inline constexpr uint16_t kUndefinedTlsEndpointId    = 0xffff;
 inline constexpr uint8_t kMaxProvisionedTlsEndpoints = CHIP_CONFIG_TLS_MAX_PROVISIONED_ENDPOINTS;
 
 static_assert(kMaxProvisionedTlsEndpoints >= 5, "Per spec, kMaxProvisionedTlsEndpoints must be at least 5");
@@ -63,6 +64,8 @@ public:
     TlsEndpointTable() : Super(kMaxProvisionedTlsEndpoints, UINT16_MAX) {}
     ~TlsEndpointTable() override { Finish(); }
 };
+
+} // namespace Tls
 
 /// Persistent delegate for `TLSClientManagementCluster` and
 /// `Tls::CertificateDependencyChecker` without global singletons or ZAP dependencies.
@@ -101,7 +104,7 @@ public:
 private:
     CHIP_ERROR GetEndpointId(FabricIndex fabric, uint16_t & id);
 
-    TlsEndpointTable mProvisioned;
+    Tls::TlsEndpointTable mProvisioned;
     PersistentStorageDelegate * mStorage = nullptr;
     EndpointId mEndpointId               = kRootEndpointId;
 };

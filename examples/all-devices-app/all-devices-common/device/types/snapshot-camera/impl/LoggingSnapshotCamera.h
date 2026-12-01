@@ -17,17 +17,17 @@
  */
 #pragma once
 
-#include <device/capabilities/camera-av-stream-management/impl/LoggingAVStreamManagementDelegate.h>
+#include <device/capabilities/camera-av-stream-management/impl/LoggingCameraMediaController.h>
 #include <device/types/snapshot-camera/SnapshotCamera.h>
 
 namespace chip {
 namespace app {
 
 /**
- * @brief Logging implementation of SnapshotCamera with in-memory snapshot stream
- *        allocation and dummy JPEG snapshot capture.
+ * @brief Logging implementation of SnapshotCamera using the default SDK AVSM
+ *        delegate with LoggingCameraMediaController and dummy JPEG capture.
  */
-class LoggingSnapshotCamera : private LoggingAVStreamManagementDelegate, public SnapshotCamera
+class LoggingSnapshotCamera : private LoggingCameraMediaController, public SnapshotCamera
 {
 public:
     static Config DefaultConfig();

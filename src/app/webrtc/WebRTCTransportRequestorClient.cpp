@@ -31,7 +31,7 @@ using chip::Protocols::InteractionModel::Status;
 
 namespace chip {
 namespace app {
-namespace webrtc {
+namespace WebRTC {
 
 WebRTCTransportRequestorClient::PendingRequest::PendingRequest(WebRTCTransportRequestorClient & clientRef, CommandType type,
                                                                const ScopedNodeId & peerNode, EndpointId targetEndpoint,
@@ -442,9 +442,9 @@ CHIP_ERROR WebRTCTransportRequestorClient::InvokeOnSession(PendingRequest & requ
                         request.sessionId, static_cast<unsigned>(request.sdp.size()));
     }
 
-    request.commandSender = Platform::MakeUnique<CommandSender>(&request, &exchangeMgr, sessionHandle,
-                                                                /* aIsTimedRequest = */ false, /* aSuppressResponse = */ false,
-                                                                allowsLargePayload);
+    request.commandSender =
+        Platform::MakeUnique<CommandSender>(&request, &exchangeMgr, sessionHandle,
+                                            /* aIsTimedRequest = */ false, /* aSuppressResponse = */ false, allowsLargePayload);
     VerifyOrReturnError(request.commandSender != nullptr, CHIP_ERROR_NO_MEMORY);
 
     CommandPathParams commandPath{ request.endpoint, Clusters::WebRTCTransportRequestor::Id, commandId,
@@ -462,6 +462,6 @@ CHIP_ERROR WebRTCTransportRequestorClient::InvokeOnSession(PendingRequest & requ
     return err;
 }
 
-} // namespace webrtc
+} // namespace WebRTC
 } // namespace app
 } // namespace chip

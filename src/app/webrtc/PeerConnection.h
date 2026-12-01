@@ -27,7 +27,7 @@
 
 namespace chip {
 namespace app {
-namespace webrtc {
+namespace WebRTC {
 
 enum class SdpType : uint8_t
 {
@@ -115,11 +115,11 @@ public:
         Span<const uint16_t> audioStreamIds;
     };
 
-    virtual ~PeerConnectionFactory() = default;
+    virtual ~PeerConnectionFactory()                                               = default;
     virtual CHIP_ERROR Create(const SessionConfig & config, PeerConnection::Events & events,
                               std::unique_ptr<PeerConnection> & outPeerConnection) = 0;
 };
 
-} // namespace webrtc
+} // namespace WebRTC
 } // namespace app
 } // namespace chip

@@ -211,20 +211,18 @@ void DispatchPendingEvent(PendingPeerEvent * evt)
 
     if (owned->msgType == ESP_PEER_MSG_TYPE_SDP)
     {
-        webrtc::SdpType sdpType =
-            (state->role == ESP_PEER_ROLE_CONTROLLING) ? webrtc::SdpType::kOffer : webrtc::SdpType::kAnswer;
+        WebRTC::SdpType sdpType = (state->role == ESP_PEER_ROLE_CONTROLLING) ? WebRTC::SdpType::kOffer : WebRTC::SdpType::kAnswer;
         if (!state->expectedSdpTypes.empty())
         {
             sdpType = state->expectedSdpTypes.front();
             state->expectedSdpTypes.pop_front();
         }
-        if (sdpType == webrtc::SdpType::kAnswer)
+        if (sdpType == WebRTC::SdpType::kAnswer)
         {
             SanitizeLocalAnswerSdp(owned->payload);
         }
         ChipLogProgress(Camera, "Esp32PeerConnection: generated local %s (%u bytes)",
-                        (sdpType == webrtc::SdpType::kOffer) ? "offer" : "answer",
-                        static_cast<unsigned>(owned->payload.size()));
+                        (sdpType == WebRTC::SdpType::kOffer) ? "offer" : "answer", static_cast<unsigned>(owned->payload.size()));
 #if CHIP_DETAIL_LOGGING
         for (const auto & line : SplitSdpLines(owned->payload))
         {
@@ -235,7 +233,7 @@ void DispatchPendingEvent(PendingPeerEvent * evt)
     }
     else if (owned->msgType == ESP_PEER_MSG_TYPE_CANDIDATE)
     {
-        webrtc::IceCandidate candidate;
+        WebRTC::IceCandidate candidate;
         candidate.candidate = CharSpan(owned->payload.data(), owned->payload.size());
         state->events.OnLocalCandidate(candidate);
     }
@@ -290,10 +288,10 @@ std::string NormalizeRemoteCandidate(CharSpan raw)
 
 } // namespace
 
-Esp32PeerConnection::Esp32PeerConnection(const webrtc::PeerConnectionFactory::SessionConfig & config,
-                                         webrtc::PeerConnection::Events & events, Esp32MediaControl & mediaControl) :
-    mMediaControl(mediaControl), mState(std::make_shared<CallbackState>(events, mediaControl)), mSessionId(config.sessionId),
-    mIceTransportPolicy(config.iceTransportPolicy.value_or(webrtc::IceTransportPolicy::kAll)),
+Esp32PeerConnection::Esp32PeerConnection(const WebRTC::PeerConnectionFactory::SessionConfig & config,
+                                         WebRTC::PeerConnection::Events & events, Esp32VideoSource & videoSource) :
+    mVideoSource(videoSource), mState(std::make_shared<CallbackState>(events, videoSource)), mSessionId(config.sessionId),
+    mIceTransportPolicy(config.iceTransportPolicy.value_or(WebRTC::IceTransportPolicy::kAll)),
     mSendVideo(!config.videoStreamIds.empty())
 {
     mState->self     = this;
@@ -353,17 +351,16 @@ CHIP_ERROR Esp32PeerConnection::OpenPeer(esp_peer_role_t role)
     peerCfg.server_lists     = mIceServerCfgs.empty() ? nullptr : mIceServerCfgs.data();
     peerCfg.server_num       = static_cast<uint8_t>(std::min<size_t>(mIceServerCfgs.size(), UINT8_MAX));
     peerCfg.role             = role;
-    peerCfg.ice_trans_policy = (mIceTransportPolicy == webrtc::IceTransportPolicy::kRelay) ? ESP_PEER_ICE_TRANS_POLICY_RELAY
+    peerCfg.ice_trans_policy = (mIceTransportPolicy == WebRTC::IceTransportPolicy::kRelay) ? ESP_PEER_ICE_TRANS_POLICY_RELAY
                                                                                            : ESP_PEER_ICE_TRANS_POLICY_ALL;
     peerCfg.audio_dir        = ESP_PEER_MEDIA_DIR_NONE;
     peerCfg.video_dir        = mSendVideo ? ESP_PEER_MEDIA_DIR_SEND_ONLY : ESP_PEER_MEDIA_DIR_NONE;
     if (mSendVideo)
     {
-        const uint16_t activeFps  = mMediaControl.GetActiveVideoFps();
         peerCfg.video_info.codec  = ESP_PEER_VIDEO_CODEC_H264;
-        peerCfg.video_info.width  = Esp32MediaControl::kVideoWidth;
-        peerCfg.video_info.height = Esp32MediaControl::kVideoHeight;
-        peerCfg.video_info.fps    = activeFps > 0 ? activeFps : Esp32MediaControl::kTargetFps;
+        peerCfg.video_info.width  = mVideoSource.GetVideoWidth();
+        peerCfg.video_info.height = mVideoSource.GetVideoHeight();
+        peerCfg.video_info.fps    = mVideoSource.GetActiveVideoFps();
     }
     peerCfg.no_auto_reconnect = true;
     peerCfg.extra_cfg         = &defaultCfg;
@@ -480,7 +477,7 @@ CHIP_ERROR Esp32PeerConnection::CreateOffer()
 {
     VerifyOrReturnError(!mState->closed.load(std::memory_order_acquire), CHIP_ERROR_INCORRECT_STATE);
 
-    mState->expectedSdpTypes.push_back(webrtc::SdpType::kOffer);
+    mState->expectedSdpTypes.push_back(WebRTC::SdpType::kOffer);
     if (mPeer == nullptr)
     {
         FlushPendingCandidatesToQueue();
@@ -507,7 +504,7 @@ CHIP_ERROR Esp32PeerConnection::CreateAnswer()
     std::string remoteOffer = std::move(mPendingRemoteOfferSdp);
     mPendingRemoteOfferSdp.clear();
 
-    mState->expectedSdpTypes.push_back(webrtc::SdpType::kAnswer);
+    mState->expectedSdpTypes.push_back(WebRTC::SdpType::kAnswer);
     // Queue the remote offer before starting the loop task so RunPeerLoop() feeds it into
     // esp_peer_send_msg() ahead of the first esp_peer_main_loop() tick.
     EnqueueSignalingOp(SignalingOp{ SignalingOp::Kind::kSdp, std::move(remoteOffer) });
@@ -527,13 +524,13 @@ CHIP_ERROR Esp32PeerConnection::CreateAnswer()
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR Esp32PeerConnection::SetRemoteDescription(webrtc::SdpType type, CharSpan sdp)
+CHIP_ERROR Esp32PeerConnection::SetRemoteDescription(WebRTC::SdpType type, CharSpan sdp)
 {
     VerifyOrReturnError(!mState->closed.load(std::memory_order_acquire), CHIP_ERROR_INCORRECT_STATE);
-    VerifyOrReturnError(type == webrtc::SdpType::kOffer || type == webrtc::SdpType::kAnswer, CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE);
+    VerifyOrReturnError(type == WebRTC::SdpType::kOffer || type == WebRTC::SdpType::kAnswer, CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE);
     VerifyOrReturnError(!sdp.empty(), CHIP_ERROR_INVALID_ARGUMENT);
 
-    if (type == webrtc::SdpType::kOffer)
+    if (type == WebRTC::SdpType::kOffer)
     {
         mPendingRemoteOfferSdp.assign(sdp.data(), sdp.size());
         return CHIP_NO_ERROR;
@@ -545,7 +542,7 @@ CHIP_ERROR Esp32PeerConnection::SetRemoteDescription(webrtc::SdpType type, CharS
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR Esp32PeerConnection::AddRemoteCandidate(const webrtc::IceCandidate & candidate)
+CHIP_ERROR Esp32PeerConnection::AddRemoteCandidate(const WebRTC::IceCandidate & candidate)
 {
     VerifyOrReturnError(!mState->closed.load(std::memory_order_acquire), CHIP_ERROR_INCORRECT_STATE);
 
@@ -577,7 +574,7 @@ void Esp32PeerConnection::Close()
 
     mPeerConnected.store(false, std::memory_order_release);
     // Remove video sink BEFORE stopping the peer so DispatchVideoFrame cannot enqueue into a closing peer.
-    mMediaControl.RemoveVideoSink(this);
+    mVideoSource.RemoveVideoSink(this);
 
     mLoopRunning.store(false, std::memory_order_release);
 
@@ -771,7 +768,7 @@ void Esp32PeerConnection::OnPeerConnectedOnMatterThread()
     mPeerConnected.store(true, std::memory_order_release);
     if (mSendVideo)
     {
-        mMediaControl.AddVideoSink(this);
+        mVideoSource.AddVideoSink(this);
     }
     mState->events.OnConnected();
 }
@@ -783,7 +780,7 @@ void Esp32PeerConnection::OnPeerClosedOnMatterThread()
         return;
     }
     mPeerConnected.store(false, std::memory_order_release);
-    mMediaControl.RemoveVideoSink(this);
+    mVideoSource.RemoveVideoSink(this);
     mState->events.OnClosed();
 }
 
@@ -803,7 +800,7 @@ int Esp32PeerConnection::HandlePeerState(esp_peer_state_t state, void * ctx)
 
     if (state == ESP_PEER_STATE_VIDEO_PLI_RECEIVED)
     {
-        sharedState->mediaControl.RequestKeyframe();
+        sharedState->videoSource.RequestKeyframe();
         return 0;
     }
 
@@ -864,10 +861,10 @@ int Esp32PeerConnection::HandlePeerMsg(esp_peer_msg_t * msg, void * ctx)
     return 0;
 }
 
-Esp32PeerConnectionFactory::Esp32PeerConnectionFactory(Esp32MediaControl & mediaControl) : mMediaControl(mediaControl) {}
+Esp32PeerConnectionFactory::Esp32PeerConnectionFactory(Esp32VideoSource & videoSource) : mVideoSource(videoSource) {}
 
-CHIP_ERROR Esp32PeerConnectionFactory::Create(const SessionConfig & config, webrtc::PeerConnection::Events & events,
-                                              std::unique_ptr<webrtc::PeerConnection> & outPeerConnection)
+CHIP_ERROR Esp32PeerConnectionFactory::Create(const SessionConfig & config, WebRTC::PeerConnection::Events & events,
+                                              std::unique_ptr<WebRTC::PeerConnection> & outPeerConnection)
 {
     if (!mCertPreGenerated)
     {
@@ -882,7 +879,7 @@ CHIP_ERROR Esp32PeerConnectionFactory::Create(const SessionConfig & config, webr
         }
     }
 
-    std::unique_ptr<Esp32PeerConnection> peer(new (std::nothrow) Esp32PeerConnection(config, events, mMediaControl));
+    std::unique_ptr<Esp32PeerConnection> peer(new (std::nothrow) Esp32PeerConnection(config, events, mVideoSource));
     VerifyOrReturnError(peer != nullptr, CHIP_ERROR_NO_MEMORY);
     outPeerConnection = std::move(peer);
     return CHIP_NO_ERROR;

@@ -17,60 +17,53 @@
  */
 #pragma once
 
-#include <device/capabilities/camera-av-stream-management/impl/LoggingAVStreamManagementDelegate.h>
+#include <app/CASESessionManager.h>
+#include <app/webrtc/PeerConnection.h>
+#include <credentials/FabricTable.h>
+#include <device/capabilities/camera-av-stream-management/impl/LoggingCameraMediaController.h>
 #include <device/types/camera/Camera.h>
+#include <lib/support/TimerDelegate.h>
 
-#include <cstdint>
-#include <vector>
+#include <memory>
 
 namespace chip {
 namespace app {
 
+namespace detail {
+
+class NullPeerConnectionFactory : public WebRTC::PeerConnectionFactory
+{
+public:
+    CHIP_ERROR Create(const SessionConfig & config, WebRTC::PeerConnection::Events & events,
+                      std::unique_ptr<WebRTC::PeerConnection> & outPeerConnection) override;
+};
+
+struct LoggingCameraBackends
+{
+    LoggingCameraMediaController mediaController{ "Camera", /* snapshotOnly = */ false };
+    NullPeerConnectionFactory peerFactory;
+};
+
+} // namespace detail
+
 /**
- * @brief Logging implementation of Camera with in-memory AV stream allocation,
- *        dummy JPEG snapshot capture, and a stub WebRTCTransportProvider delegate.
+ * @brief Logging implementation of Camera using the default SDK AVSM and WebRTC
+ *        provider delegates with LoggingCameraMediaController and a stub peer factory.
  */
-class LoggingCamera : private LoggingAVStreamManagementDelegate,
-                      private Clusters::WebRTCTransportProvider::Delegate,
-                      public Camera
+class LoggingCamera : private detail::LoggingCameraBackends, public Camera
 {
 public:
     struct Context
     {
         FabricTable & fabricTable;
+        CASESessionManager & caseSessionManager;
+        TimerDelegate & timerDelegate;
     };
 
     static Config DefaultConfig();
 
     explicit LoggingCamera(const Context & context, const Config & config = DefaultConfig());
     ~LoggingCamera() override = default;
-
-private:
-    // WebRTCTransportProvider::Delegate (stub until WebRTC transport is wired)
-    CHIP_ERROR HandleSolicitOffer(const OfferRequestArgs & args,
-                                  Clusters::WebRTCTransportProvider::WebRTCSessionStruct & outSession,
-                                  bool & outDeferredOffer) override;
-    CHIP_ERROR HandleProvideOffer(const ProvideOfferRequestArgs & args,
-                                  Clusters::WebRTCTransportProvider::WebRTCSessionStruct & outSession) override;
-    CHIP_ERROR HandleProvideAnswer(uint16_t sessionId, const std::string & sdpAnswer) override;
-    CHIP_ERROR
-    HandleProvideICECandidates(uint16_t sessionId,
-                               const std::vector<Clusters::WebRTCTransportProvider::ICECandidateStruct> & candidates) override;
-    CHIP_ERROR HandleEndSession(uint16_t sessionId, Clusters::WebRTCTransportProvider::WebRTCEndReasonEnum reasonCode) override;
-    CHIP_ERROR ValidateStreamUsage(Clusters::Globals::StreamUsageEnum streamUsage, Optional<std::vector<uint16_t>> & videoStreams,
-                                   Optional<std::vector<uint16_t>> & audioStreams) override;
-    CHIP_ERROR ValidateVideoStreamID(uint16_t videoStreamId) override;
-    CHIP_ERROR ValidateAudioStreamID(uint16_t audioStreamId) override;
-    CHIP_ERROR ValidateVideoStreams(const std::vector<uint16_t> & videoStreams) override;
-    CHIP_ERROR ValidateAudioStreams(const std::vector<uint16_t> & audioStreams) override;
-    CHIP_ERROR IsStreamUsageSupported(Clusters::Globals::StreamUsageEnum streamUsage) override;
-    CHIP_ERROR IsHardPrivacyModeActive(bool & isActive) override;
-    CHIP_ERROR IsSoftRecordingPrivacyModeActive(bool & isActive) override;
-    CHIP_ERROR IsSoftLivestreamPrivacyModeActive(bool & isActive) override;
-    bool HasAllocatedVideoStreams() override;
-    bool HasAllocatedAudioStreams() override;
-    CHIP_ERROR ValidateSFrameConfig(uint16_t cipherSuite, size_t baseKeyLength) override;
-    CHIP_ERROR IsUTCTimeNull(bool & isNull) override;
 };
 
 } // namespace app

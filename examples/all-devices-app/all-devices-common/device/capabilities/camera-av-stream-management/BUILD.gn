@@ -17,15 +17,15 @@ import("//build_overrides/chip.gni")
 
 source_set("logging") {
   sources = [
-    "impl/LoggingAVStreamManagementDelegate.cpp",
-    "impl/LoggingAVStreamManagementDelegate.h",
+    "impl/LoggingCameraMediaController.cpp",
+    "impl/LoggingCameraMediaController.h",
   ]
 
+  deps = [ "${chip_root}/src/lib/support" ]
+
   public_deps = [
-    "${chip_root}/src/app/clusters/camera-av-stream-management-server",
+    "${chip_root}/src/app/clusters/camera-av-stream-management-server:media-controller",
     "${chip_root}/src/lib/core:error",
-    "${chip_root}/src/lib/support",
-    "${chip_root}/src/protocols/interaction_model",
   ]
 
   public_configs = [

@@ -17,12 +17,22 @@
  */
 #pragma once
 
+#include <app/CASESessionManager.h>
 #include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementCluster.h>
+#include <app/clusters/camera-av-stream-management-server/CameraMediaController.h>
+#include <app/clusters/camera-av-stream-management-server/DefaultCameraAVStreamManagementDelegate.h>
+#include <app/clusters/webrtc-transport-provider-server/DefaultWebRTCTransportProviderDelegate.h>
 #include <app/clusters/webrtc-transport-provider-server/WebRTCTransportProviderCluster.h>
+#include <app/webrtc/PeerConnection.h>
+#include <app/webrtc/WebRTCTransportRequestorClient.h>
 #include <credentials/FabricTable.h>
 #include <device/api/SingleEndpoint.h>
 #include <lib/support/BitFlags.h>
+#include <lib/support/TimerDelegate.h>
 
+#include <cstdint>
+#include <functional>
+#include <optional>
 #include <vector>
 
 namespace chip {
@@ -33,13 +43,33 @@ namespace app {
  *
  * Registers the spec-mandated server clusters (Camera AV Stream Management and
  * WebRTC Transport Provider) and advertises the mandatory WebRTC Transport
- * Requestor client cluster. Optional clusters may be added by subclasses via
- * RegisterAdditionalClusters() / UnregisterAdditionalClusters().
+ * Requestor client cluster.
+ *
+ * Most cameras construct with Camera::Context, which owns and wires
+ * DefaultCameraAVStreamManagementDelegate, WebRTCTransportRequestorClient, and
+ * DefaultWebRTCTransportProviderDelegate automatically. Callers needing custom
+ * cluster delegates may use Camera::DelegateContext instead.
  */
 class Camera : public SingleEndpoint
 {
 public:
+    /// Standard camera context: supplies platform media and WebRTC backends; Camera owns
+    /// and wires the default SDK AVSM and WebRTC provider delegates.
     struct Context
+    {
+        Clusters::CameraAvStreamManagement::CameraMediaController & mediaController;
+        WebRTC::PeerConnectionFactory & peerConnectionFactory;
+        FabricTable & fabricTable;
+        CASESessionManager & caseSessionManager;
+        TimerDelegate & timerDelegate;
+        std::function<bool()> isUtcTimeNull = nullptr;
+        uint8_t maxConcurrentSessions       = 5;
+        uint32_t connectionTimeoutSeconds   = 30;
+        bool deferredOffer                  = false;
+    };
+
+    /// Advanced context for callers supplying custom cluster delegates directly.
+    struct DelegateContext
     {
         Clusters::CameraAvStreamManagement::CameraAVStreamManagementDelegate & avsmDelegate;
         Clusters::WebRTCTransportProvider::Delegate & webrtcDelegate;
@@ -70,10 +100,17 @@ public:
         std::vector<Clusters::Globals::StreamUsageEnum> supportedStreamUsages;
         std::vector<Clusters::Globals::StreamUsageEnum> streamUsagePriorities;
         Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster::DefaultAttributeValues defaultAttributeValues = {};
+
+        // Stream capability templates used by DefaultCameraAVStreamManagementDelegate when
+        // constructed with Camera::Context (ignored for DelegateContext).
+        std::vector<Clusters::CameraAvStreamManagement::VideoStreamStruct> availableVideoStreams;
+        std::vector<Clusters::CameraAvStreamManagement::AudioStreamStruct> availableAudioStreams;
+        std::vector<Clusters::CameraAvStreamManagement::SnapshotStreamStruct> availableSnapshotStreams;
     };
 
     Camera(const Context & context, const Config & config);
-    ~Camera() override = default;
+    Camera(const DelegateContext & context, const Config & config);
+    ~Camera() override;
 
     CHIP_ERROR Register(chip::EndpointId endpoint, CodeDrivenDataModelProvider & provider,
                         EndpointComposition composition = {}) override;
@@ -93,8 +130,30 @@ protected:
     virtual void UnregisterAdditionalClusters(CodeDrivenDataModelProvider & provider) {}
 
 private:
-    Context mContext;
+    struct MediaPipelineConfig
+    {
+        Clusters::CameraAvStreamManagement::CameraMediaController * mediaController = nullptr;
+        WebRTC::PeerConnectionFactory * peerConnectionFactory                       = nullptr;
+        CASESessionManager * caseSessionManager                                     = nullptr;
+        TimerDelegate * timerDelegate                                               = nullptr;
+        std::function<bool()> isUtcTimeNull;
+        uint8_t maxConcurrentSessions     = 5;
+        uint32_t connectionTimeoutSeconds = 30;
+        bool deferredOffer                = false;
+    };
+
+    void DetachDefaultDelegates();
+
+    FabricTable & mFabricTable;
+    std::optional<MediaPipelineConfig> mMediaPipelineConfig;
+    Clusters::CameraAvStreamManagement::CameraAVStreamManagementDelegate * mCustomAvsmDelegate = nullptr;
+    Clusters::WebRTCTransportProvider::Delegate * mCustomWebrtcDelegate                        = nullptr;
     const Config mConfig;
+
+    // Default delegates outlive the clusters that reference them (destroyed in reverse declaration order).
+    std::optional<WebRTC::WebRTCTransportRequestorClient> mRequestorClient;
+    std::optional<Clusters::CameraAvStreamManagement::DefaultCameraAVStreamManagementDelegate> mDefaultAvsmDelegate;
+    std::optional<Clusters::WebRTCTransportProvider::DefaultWebRTCTransportProviderDelegate> mDefaultWebRTCDelegate;
 
     LazyRegisteredServerCluster<Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster> mCameraAVStreamMgmtCluster;
     LazyRegisteredServerCluster<Clusters::WebRTCTransportProvider::WebRTCTransportProviderCluster> mWebRTCProviderCluster;

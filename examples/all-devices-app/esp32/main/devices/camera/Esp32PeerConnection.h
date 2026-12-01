@@ -18,8 +18,6 @@
 
 #pragma once
 
-#include "Esp32MediaControl.h"
-
 #include <app/webrtc/PeerConnection.h>
 #include <esp_peer.h>
 #include <freertos/FreeRTOS.h>
@@ -27,6 +25,7 @@
 #include <freertos/task.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -37,6 +36,31 @@
 namespace chip::app {
 
 /**
+ * @brief Sink receiving Annex-B H.264 video frames from an Esp32VideoSource.
+ */
+class Esp32VideoFrameSink
+{
+public:
+    virtual ~Esp32VideoFrameSink()                                                                = default;
+    virtual void OnVideoFrame(uint32_t ptsMs, const uint8_t * data, size_t size, bool isKeyframe) = 0;
+};
+
+/**
+ * @brief Board-agnostic video source seam between an ESP32 camera controller and Esp32PeerConnection.
+ */
+class Esp32VideoSource
+{
+public:
+    virtual ~Esp32VideoSource()                              = default;
+    virtual void AddVideoSink(Esp32VideoFrameSink * sink)    = 0;
+    virtual void RemoveVideoSink(Esp32VideoFrameSink * sink) = 0;
+    virtual void RequestKeyframe()                           = 0;
+    virtual uint16_t GetVideoWidth() const                   = 0;
+    virtual uint16_t GetVideoHeight() const                  = 0;
+    virtual uint16_t GetActiveVideoFps() const               = 0;
+};
+
+/**
  * @brief ESP32 PeerConnection backed by espressif/esp_peer.
  *
  * Lazily opens the underlying esp_peer session once the signaling role is known
@@ -45,36 +69,36 @@ namespace chip::app {
  * video queues, and marshals all esp_peer callbacks onto the Matter thread via
  * ScheduleLambda.
  */
-class Esp32PeerConnection : public webrtc::PeerConnection, public Esp32MediaControl::VideoFrameSink
+class Esp32PeerConnection : public WebRTC::PeerConnection, public Esp32VideoFrameSink
 {
 public:
     struct CallbackState
     {
-        CallbackState(webrtc::PeerConnection::Events & eventsRef, Esp32MediaControl & mediaControlRef) :
-            events(eventsRef), mediaControl(mediaControlRef)
+        CallbackState(WebRTC::PeerConnection::Events & eventsRef, Esp32VideoSource & videoSourceRef) :
+            events(eventsRef), videoSource(videoSourceRef)
         {}
 
         std::atomic<bool> closed{ false };
         esp_peer_role_t role       = ESP_PEER_ROLE_CONTROLLING;
         Esp32PeerConnection * self = nullptr; // Accessed strictly on the Matter thread.
         std::weak_ptr<CallbackState> weakSelf;
-        std::deque<webrtc::SdpType> expectedSdpTypes; // Accessed strictly on the Matter thread.
-        webrtc::PeerConnection::Events & events;
-        Esp32MediaControl & mediaControl;
+        std::deque<WebRTC::SdpType> expectedSdpTypes; // Accessed strictly on the Matter thread.
+        WebRTC::PeerConnection::Events & events;
+        Esp32VideoSource & videoSource;
     };
 
-    Esp32PeerConnection(const webrtc::PeerConnectionFactory::SessionConfig & config, webrtc::PeerConnection::Events & events,
-                        Esp32MediaControl & mediaControl);
+    Esp32PeerConnection(const WebRTC::PeerConnectionFactory::SessionConfig & config, WebRTC::PeerConnection::Events & events,
+                        Esp32VideoSource & videoSource);
     ~Esp32PeerConnection() override;
 
-    // webrtc::PeerConnection (called on the Matter thread)
+    // WebRTC::PeerConnection (called on the Matter thread)
     CHIP_ERROR CreateOffer() override;
     CHIP_ERROR CreateAnswer() override;
-    CHIP_ERROR SetRemoteDescription(webrtc::SdpType type, CharSpan sdp) override;
-    CHIP_ERROR AddRemoteCandidate(const webrtc::IceCandidate & candidate) override;
+    CHIP_ERROR SetRemoteDescription(WebRTC::SdpType type, CharSpan sdp) override;
+    CHIP_ERROR AddRemoteCandidate(const WebRTC::IceCandidate & candidate) override;
     void Close() override;
 
-    // Esp32MediaControl::VideoFrameSink (called on the capture task thread)
+    // Esp32VideoFrameSink (called on the capture task thread)
     void OnVideoFrame(uint32_t ptsMs, const uint8_t * data, size_t size, bool isKeyframe) override;
 
     void OnPeerConnectedOnMatterThread();
@@ -118,12 +142,12 @@ private:
     static void LoopTaskEntry(void * arg);
     void RunPeerLoop();
 
-    Esp32MediaControl & mMediaControl;
+    Esp32VideoSource & mVideoSource;
     std::shared_ptr<CallbackState> mState;
 
     // Deep-copied session configuration
     uint16_t mSessionId                            = 0;
-    webrtc::IceTransportPolicy mIceTransportPolicy = webrtc::IceTransportPolicy::kAll;
+    WebRTC::IceTransportPolicy mIceTransportPolicy = WebRTC::IceTransportPolicy::kAll;
     bool mSendVideo                                = false;
     std::vector<IceServerStorage> mIceServerStorage;
     std::vector<esp_peer_ice_server_cfg_t> mIceServerCfgs;
@@ -151,19 +175,19 @@ private:
 };
 
 /**
- * @brief PeerConnectionFactory creating Esp32PeerConnection instances bound to Esp32MediaControl.
+ * @brief PeerConnectionFactory creating Esp32PeerConnection instances bound to an Esp32VideoSource.
  */
-class Esp32PeerConnectionFactory : public webrtc::PeerConnectionFactory
+class Esp32PeerConnectionFactory : public WebRTC::PeerConnectionFactory
 {
 public:
-    explicit Esp32PeerConnectionFactory(Esp32MediaControl & mediaControl);
+    explicit Esp32PeerConnectionFactory(Esp32VideoSource & videoSource);
     ~Esp32PeerConnectionFactory() override = default;
 
-    CHIP_ERROR Create(const SessionConfig & config, webrtc::PeerConnection::Events & events,
-                      std::unique_ptr<webrtc::PeerConnection> & outPeerConnection) override;
+    CHIP_ERROR Create(const SessionConfig & config, WebRTC::PeerConnection::Events & events,
+                      std::unique_ptr<WebRTC::PeerConnection> & outPeerConnection) override;
 
 private:
-    Esp32MediaControl & mMediaControl;
+    Esp32VideoSource & mVideoSource;
     bool mCertPreGenerated = false;
 };
 

@@ -20,8 +20,8 @@
 #include <pw_unit_test/framework.h>
 
 #include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementCluster.h>
-#include <app/clusters/camera-av-stream-management-server/MediaControl.h>
-#include <app/clusters/camera-av-stream-management-server/StreamAllocator.h>
+#include <app/clusters/camera-av-stream-management-server/CameraMediaController.h>
+#include <app/clusters/camera-av-stream-management-server/DefaultCameraAVStreamManagementDelegate.h>
 #include <app/server-cluster/testing/ClusterTester.h>
 #include <clusters/CameraAvStreamManagement/Attributes.h>
 #include <clusters/CameraAvStreamManagement/Commands.h>
@@ -42,13 +42,14 @@ using namespace chip::Protocols::InteractionModel;
 
 constexpr EndpointId kTestEndpointId = 1;
 
-class FakeMediaControl : public MediaControl
+class FakeCameraMediaController : public CameraMediaController
 {
 public:
     CHIP_ERROR StartVideoStream(const VideoStreamStruct & stream) override
     {
         ReturnErrorOnFailure(startVideoResult);
         startedVideoStreams.push_back(stream);
+        activeVideoFrameRate = stream.maxFrameRate;
         return CHIP_NO_ERROR;
     }
 
@@ -56,6 +57,7 @@ public:
     {
         ReturnErrorOnFailure(stopVideoResult);
         stoppedVideoStreamIds.push_back(streamId);
+        activeVideoFrameRate = 0;
         return CHIP_NO_ERROR;
     }
 
@@ -112,6 +114,10 @@ public:
         return CHIP_NO_ERROR;
     }
 
+    void OnPrivacyModeChanged(const PrivacyState & privacy) override { privacyUpdates.push_back(privacy); }
+
+    std::optional<uint16_t> GetActiveVideoFrameRate() const override { return activeVideoFrameRate; }
+
     void OnAttributeChanged(AttributeId attributeId) override { changedAttributes.push_back(attributeId); }
 
     struct StreamModifyRecord
@@ -129,6 +135,8 @@ public:
     CHIP_ERROR stopSnapshotResult    = CHIP_NO_ERROR;
     CHIP_ERROR captureSnapshotResult = CHIP_NO_ERROR;
 
+    std::optional<uint16_t> activeVideoFrameRate = 0;
+
     std::vector<VideoStreamStruct> startedVideoStreams;
     std::vector<uint16_t> stoppedVideoStreamIds;
     std::vector<AudioStreamStruct> startedAudioStreams;
@@ -138,10 +146,11 @@ public:
     std::vector<std::optional<uint16_t>> capturedStreamIds;
     std::vector<StreamModifyRecord> modifiedVideoStreams;
     std::vector<StreamModifyRecord> modifiedSnapshotStreams;
+    std::vector<PrivacyState> privacyUpdates;
     std::vector<AttributeId> changedAttributes;
 };
 
-class RecordingPrivacyObserver : public StreamAllocator::PrivacyObserver
+class RecordingPrivacyObserver : public PrivacyObserver
 {
 public:
     void OnSoftLivestreamPrivacyModeChanged(bool enabled) override
@@ -168,9 +177,9 @@ public:
     bool lastHardPrivacy    = false;
 };
 
-StreamAllocator::Config MakeAllocatorConfig(StreamAllocator::PrivacyObserver * observer = nullptr)
+DefaultCameraAVStreamManagementDelegate::Config MakeDelegateConfig(PrivacyObserver * observer = nullptr)
 {
-    StreamAllocator::Config config;
+    DefaultCameraAVStreamManagementDelegate::Config config;
     config.availableVideoStreams = {
         { 1,
           StreamUsageEnum::kLiveView,
@@ -235,13 +244,13 @@ CameraAVStreamManagementCluster::InitArguments MakeClusterArgs(CameraAVStreamMan
     };
 }
 
-struct TestStreamAllocator : public ::testing::Test
+struct TestDefaultCameraAVStreamManagementDelegate : public ::testing::Test
 {
     static void SetUpTestSuite() { ASSERT_SUCCESS(Platform::MemoryInit()); }
     static void TearDownTestSuite() { Platform::MemoryShutdown(); }
 
-    TestStreamAllocator() :
-        mAllocator(mMediaControl, MakeAllocatorConfig(&mPrivacyObserver)), mCluster(MakeClusterArgs(mAllocator)), mTester(mCluster)
+    TestDefaultCameraAVStreamManagementDelegate() :
+        mDelegate(mMediaController, MakeDelegateConfig(&mPrivacyObserver)), mCluster(MakeClusterArgs(mDelegate)), mTester(mCluster)
     {}
 
     void SetUp() override { ASSERT_SUCCESS(mCluster.Startup(mTester.GetServerClusterContext())); }
@@ -262,19 +271,20 @@ struct TestStreamAllocator : public ::testing::Test
         return req;
     }
 
-    FakeMediaControl mMediaControl;
+    FakeCameraMediaController mMediaController;
     RecordingPrivacyObserver mPrivacyObserver;
-    StreamAllocator mAllocator;
+    DefaultCameraAVStreamManagementDelegate mDelegate;
     CameraAVStreamManagementCluster mCluster;
     ClusterTester mTester;
 };
 
-TEST_F(TestStreamAllocator, VideoAllocateReuseAndDeallocate)
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, VideoAllocateReuseAndDeallocate)
 {
     auto badReq = MakeVideoAllocReq(VideoCodecEnum::kHevc);
     EXPECT_EQ(mTester.Invoke(Commands::VideoStreamAllocate::Id, badReq).GetStatusCode(),
               ClusterStatusCode(Status::DynamicConstraintError));
-    EXPECT_TRUE(mMediaControl.startedVideoStreams.empty());
+    EXPECT_TRUE(mMediaController.startedVideoStreams.empty());
+    EXPECT_EQ(mCluster.GetCurrentFrameRate(), 0u);
 
     auto req  = MakeVideoAllocReq();
     auto res1 = mTester.Invoke(Commands::VideoStreamAllocate::Id, req);
@@ -282,35 +292,39 @@ TEST_F(TestStreamAllocator, VideoAllocateReuseAndDeallocate)
     ASSERT_TRUE(res1.response.has_value());
     uint16_t streamId = res1.response->videoStreamID;
     EXPECT_EQ(streamId, 1u);
-    EXPECT_EQ(mMediaControl.startedVideoStreams.size(), 1u);
+    EXPECT_EQ(mMediaController.startedVideoStreams.size(), 1u);
     EXPECT_EQ(mCluster.GetAllocatedVideoStreams().size(), 1u);
+    EXPECT_EQ(mCluster.GetCurrentFrameRate(), 30u);
 
-    // Reusable stream with narrower range triggers modification restart.
+    // Reusable stream with narrower range triggers modification restart and syncs CurrentFrameRate.
     auto reuseReq          = req;
     reuseReq.maxResolution = { 640, 480 };
+    reuseReq.maxFrameRate  = 24;
     auto res2              = mTester.Invoke(Commands::VideoStreamAllocate::Id, reuseReq);
     ASSERT_TRUE(res2.IsSuccess());
     ASSERT_TRUE(res2.response.has_value());
     EXPECT_EQ(res2.response->videoStreamID, streamId);
     EXPECT_EQ(mCluster.GetAllocatedVideoStreams().size(), 1u);
-    EXPECT_EQ(mMediaControl.stoppedVideoStreamIds.size(), 1u);
-    EXPECT_EQ(mMediaControl.startedVideoStreams.size(), 2u);
+    EXPECT_EQ(mMediaController.stoppedVideoStreamIds.size(), 1u);
+    EXPECT_EQ(mMediaController.startedVideoStreams.size(), 2u);
+    EXPECT_EQ(mCluster.GetCurrentFrameRate(), 24u);
 
     Commands::VideoStreamDeallocate::Type deallocReq;
     deallocReq.videoStreamID = streamId;
     EXPECT_TRUE(mTester.Invoke(Commands::VideoStreamDeallocate::Id, deallocReq).IsSuccess());
     EXPECT_TRUE(mCluster.GetAllocatedVideoStreams().empty());
-    EXPECT_EQ(mMediaControl.stoppedVideoStreamIds.size(), 2u);
+    EXPECT_EQ(mMediaController.stoppedVideoStreamIds.size(), 2u);
+    EXPECT_EQ(mCluster.GetCurrentFrameRate(), 0u);
 }
 
-TEST_F(TestStreamAllocator, StartStreamErrorsPropagateAndDoNotCommit)
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, StartStreamErrorsPropagateAndDoNotCommit)
 {
-    mMediaControl.startVideoResult = CHIP_ERROR_INTERNAL;
-    auto vRes                      = mTester.Invoke(Commands::VideoStreamAllocate::Id, MakeVideoAllocReq());
+    mMediaController.startVideoResult = CHIP_ERROR_INTERNAL;
+    auto vRes                         = mTester.Invoke(Commands::VideoStreamAllocate::Id, MakeVideoAllocReq());
     EXPECT_EQ(vRes.GetStatusCode(), ClusterStatusCode(Status::Failure));
     EXPECT_TRUE(mCluster.GetAllocatedVideoStreams().empty());
 
-    mMediaControl.startAudioResult = CHIP_ERROR_INTERNAL;
+    mMediaController.startAudioResult = CHIP_ERROR_INTERNAL;
     Commands::AudioStreamAllocate::Type aReq;
     aReq.streamUsage  = StreamUsageEnum::kLiveView;
     aReq.audioCodec   = AudioCodecEnum::kOpus;
@@ -321,7 +335,7 @@ TEST_F(TestStreamAllocator, StartStreamErrorsPropagateAndDoNotCommit)
     EXPECT_EQ(mTester.Invoke(Commands::AudioStreamAllocate::Id, aReq).GetStatusCode(), ClusterStatusCode(Status::Failure));
     EXPECT_TRUE(mCluster.GetAllocatedAudioStreams().empty());
 
-    mMediaControl.startSnapshotResult = CHIP_ERROR_INTERNAL;
+    mMediaController.startSnapshotResult = CHIP_ERROR_INTERNAL;
     Commands::SnapshotStreamAllocate::Type sReq;
     sReq.imageCodec    = ImageCodecEnum::kJpeg;
     sReq.maxFrameRate  = 30;
@@ -332,7 +346,7 @@ TEST_F(TestStreamAllocator, StartStreamErrorsPropagateAndDoNotCommit)
     EXPECT_TRUE(mCluster.GetAllocatedSnapshotStreams().empty());
 }
 
-TEST_F(TestStreamAllocator, SnapshotAllocateCaptureAndDeallocate)
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, SnapshotAllocateCaptureAndDeallocate)
 {
     Commands::SnapshotStreamAllocate::Type sReq;
     sReq.imageCodec    = ImageCodecEnum::kJpeg;
@@ -344,7 +358,7 @@ TEST_F(TestStreamAllocator, SnapshotAllocateCaptureAndDeallocate)
     ASSERT_TRUE(allocRes.IsSuccess());
     ASSERT_TRUE(allocRes.response.has_value());
     uint16_t snapId = allocRes.response->snapshotStreamID;
-    EXPECT_EQ(mMediaControl.startedSnapshotStreams.size(), 1u);
+    EXPECT_EQ(mMediaController.startedSnapshotStreams.size(), 1u);
 
     Commands::CaptureSnapshot::Type capReq;
     capReq.snapshotStreamID.SetNonNull(snapId);
@@ -354,15 +368,15 @@ TEST_F(TestStreamAllocator, SnapshotAllocateCaptureAndDeallocate)
     ASSERT_TRUE(capRes.response.has_value());
     EXPECT_EQ(capRes.response->imageCodec, ImageCodecEnum::kJpeg);
     EXPECT_EQ(capRes.response->data.size(), 4u);
-    ASSERT_EQ(mMediaControl.capturedStreamIds.size(), 1u);
-    EXPECT_EQ(mMediaControl.capturedStreamIds[0], std::make_optional(snapId));
+    ASSERT_EQ(mMediaController.capturedStreamIds.size(), 1u);
+    EXPECT_EQ(mMediaController.capturedStreamIds[0], std::make_optional(snapId));
 
     capReq.snapshotStreamID.SetNull();
     EXPECT_TRUE(mTester.Invoke(Commands::CaptureSnapshot::Id, capReq).IsSuccess());
-    ASSERT_EQ(mMediaControl.capturedStreamIds.size(), 2u);
-    EXPECT_EQ(mMediaControl.capturedStreamIds[1], std::nullopt);
+    ASSERT_EQ(mMediaController.capturedStreamIds.size(), 2u);
+    EXPECT_EQ(mMediaController.capturedStreamIds[1], std::nullopt);
 
-    mMediaControl.captureSnapshotResult = CHIP_ERROR_INTERNAL;
+    mMediaController.captureSnapshotResult = CHIP_ERROR_INTERNAL;
     EXPECT_EQ(mTester.Invoke(Commands::CaptureSnapshot::Id, capReq).GetStatusCode(), ClusterStatusCode(Status::Failure));
 
     Commands::SnapshotStreamDeallocate::Type deallocReq;
@@ -371,7 +385,7 @@ TEST_F(TestStreamAllocator, SnapshotAllocateCaptureAndDeallocate)
     EXPECT_TRUE(mCluster.GetAllocatedSnapshotStreams().empty());
 }
 
-TEST_F(TestStreamAllocator, KeyFrameIntervalZeroAndAudioReuseMismatch)
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, KeyFrameIntervalZeroAndAudioReuseMismatch)
 {
     auto vReq             = MakeVideoAllocReq();
     vReq.keyFrameInterval = 0; // Spec-valid: no regular key-frames
@@ -409,7 +423,7 @@ TEST_F(TestStreamAllocator, KeyFrameIntervalZeroAndAudioReuseMismatch)
               ClusterStatusCode(Status::DynamicConstraintError));
 }
 
-TEST_F(TestStreamAllocator, SnapshotFrameRateBoundsAndModifyNotification)
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, SnapshotFrameRateBoundsAndModifyNotification)
 {
     // Slower than template max (15 <= 30) succeeds.
     Commands::SnapshotStreamAllocate::Type sReq;
@@ -422,57 +436,73 @@ TEST_F(TestStreamAllocator, SnapshotFrameRateBoundsAndModifyNotification)
     ASSERT_TRUE(res1.IsSuccess());
     ASSERT_TRUE(res1.response.has_value());
 
-    // Narrowing maxResolution restarts snapshot stream in MediaControl.
+    // Narrowing maxResolution restarts snapshot stream in CameraMediaController.
     auto sReqNarrow          = sReq;
     sReqNarrow.maxResolution = { 640, 480 };
     auto res2                = mTester.Invoke(Commands::SnapshotStreamAllocate::Id, sReqNarrow);
     ASSERT_TRUE(res2.IsSuccess());
     ASSERT_TRUE(res2.response.has_value());
     EXPECT_EQ(res2.response->snapshotStreamID, res1.response->snapshotStreamID);
-    EXPECT_EQ(mMediaControl.stoppedSnapshotStreamIds.size(), 1u);
-    EXPECT_EQ(mMediaControl.startedSnapshotStreams.size(), 2u);
+    EXPECT_EQ(mMediaController.stoppedSnapshotStreamIds.size(), 1u);
+    EXPECT_EQ(mMediaController.startedSnapshotStreams.size(), 2u);
 
     // Requesting faster than template max fails.
     auto sReqFast         = sReq;
     sReqFast.maxFrameRate = 45;
     EXPECT_FALSE(mTester.Invoke(Commands::SnapshotStreamAllocate::Id, sReqFast).IsSuccess());
 
-    // Direct VideoStreamModify / SnapshotStreamModify notify MediaControl.
+    // Direct VideoStreamModify / SnapshotStreamModify notify CameraMediaController.
     auto vRes = mTester.Invoke(Commands::VideoStreamAllocate::Id, MakeVideoAllocReq());
     ASSERT_TRUE(vRes.IsSuccess());
     ASSERT_TRUE(vRes.response.has_value());
-    EXPECT_EQ(mAllocator.VideoStreamModify(vRes.response->videoStreamID, MakeOptional(true), MakeOptional(false)), Status::Success);
-    ASSERT_EQ(mMediaControl.modifiedVideoStreams.size(), 1u);
-    EXPECT_EQ(mMediaControl.modifiedVideoStreams[0].watermarkEnabled, std::make_optional(true));
-    EXPECT_EQ(mMediaControl.modifiedVideoStreams[0].osdEnabled, std::make_optional(false));
+    EXPECT_EQ(mDelegate.VideoStreamModify(vRes.response->videoStreamID, MakeOptional(true), MakeOptional(false)), Status::Success);
+    ASSERT_EQ(mMediaController.modifiedVideoStreams.size(), 1u);
+    EXPECT_EQ(mMediaController.modifiedVideoStreams[0].watermarkEnabled, std::make_optional(true));
+    EXPECT_EQ(mMediaController.modifiedVideoStreams[0].osdEnabled, std::make_optional(false));
 
-    EXPECT_EQ(mAllocator.SnapshotStreamModify(res1.response->snapshotStreamID, MakeOptional(false), MakeOptional(true)),
+    EXPECT_EQ(mDelegate.SnapshotStreamModify(res1.response->snapshotStreamID, MakeOptional(false), MakeOptional(true)),
               Status::Success);
-    ASSERT_EQ(mMediaControl.modifiedSnapshotStreams.size(), 1u);
-    EXPECT_EQ(mMediaControl.modifiedSnapshotStreams[0].watermarkEnabled, std::make_optional(false));
-    EXPECT_EQ(mMediaControl.modifiedSnapshotStreams[0].osdEnabled, std::make_optional(true));
+    ASSERT_EQ(mMediaController.modifiedSnapshotStreams.size(), 1u);
+    EXPECT_EQ(mMediaController.modifiedSnapshotStreams[0].watermarkEnabled, std::make_optional(false));
+    EXPECT_EQ(mMediaController.modifiedSnapshotStreams[0].osdEnabled, std::make_optional(true));
 }
 
-TEST_F(TestStreamAllocator, PrivacyObserverAndAttributeForwarding)
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, PrivacyObserverAndMediaControllerNotifications)
 {
-    // Startup loads persisted privacy attributes and notifies observer of initial state.
+    // Startup loads persisted privacy attributes and notifies both media controller and observer.
     EXPECT_EQ(mPrivacyObserver.softLivestreamCount, 1);
     EXPECT_FALSE(mPrivacyObserver.lastSoftLivestream);
     EXPECT_EQ(mPrivacyObserver.softRecordingCount, 1);
     EXPECT_FALSE(mPrivacyObserver.lastSoftRecording);
+    ASSERT_EQ(mMediaController.privacyUpdates.size(), 1u);
+    EXPECT_FALSE(mMediaController.privacyUpdates.back().hardPrivacyModeOn);
+    EXPECT_FALSE(mMediaController.privacyUpdates.back().softLivestreamPrivacyModeEnabled);
+    EXPECT_FALSE(mMediaController.privacyUpdates.back().softRecordingPrivacyModeEnabled);
 
     EXPECT_TRUE(mTester.WriteAttribute(Attributes::SoftLivestreamPrivacyModeEnabled::Id, true).IsSuccess());
     EXPECT_EQ(mPrivacyObserver.softLivestreamCount, 2);
     EXPECT_TRUE(mPrivacyObserver.lastSoftLivestream);
+    ASSERT_EQ(mMediaController.privacyUpdates.size(), 2u);
+    EXPECT_TRUE(mMediaController.privacyUpdates.back().softLivestreamPrivacyModeEnabled);
+    EXPECT_FALSE(mMediaController.privacyUpdates.back().softRecordingPrivacyModeEnabled);
 
     EXPECT_TRUE(mTester.WriteAttribute(Attributes::SoftRecordingPrivacyModeEnabled::Id, true).IsSuccess());
     EXPECT_EQ(mPrivacyObserver.softRecordingCount, 2);
     EXPECT_TRUE(mPrivacyObserver.lastSoftRecording);
+    ASSERT_EQ(mMediaController.privacyUpdates.size(), 3u);
+    EXPECT_TRUE(mMediaController.privacyUpdates.back().softLivestreamPrivacyModeEnabled);
+    EXPECT_TRUE(mMediaController.privacyUpdates.back().softRecordingPrivacyModeEnabled);
 
-    EXPECT_FALSE(mMediaControl.changedAttributes.empty());
+    EXPECT_SUCCESS(mCluster.SetHardPrivacyModeOn(true));
+    EXPECT_EQ(mPrivacyObserver.hardPrivacyCount, 2);
+    EXPECT_TRUE(mPrivacyObserver.lastHardPrivacy);
+    ASSERT_EQ(mMediaController.privacyUpdates.size(), 4u);
+    EXPECT_TRUE(mMediaController.privacyUpdates.back().hardPrivacyModeOn);
+
+    EXPECT_FALSE(mMediaController.changedAttributes.empty());
 }
 
-TEST_F(TestStreamAllocator, PersistentStreamsRestartOnStartup)
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, PersistentStreamsRestartOnStartup)
 {
     ASSERT_TRUE(mTester.Invoke(Commands::VideoStreamAllocate::Id, MakeVideoAllocReq()).IsSuccess());
 
@@ -495,14 +525,17 @@ TEST_F(TestStreamAllocator, PersistentStreamsRestartOnStartup)
 
     mCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
 
-    FakeMediaControl restartedMedia;
-    StreamAllocator restartedAllocator(restartedMedia, MakeAllocatorConfig());
-    CameraAVStreamManagementCluster restartedCluster(MakeClusterArgs(restartedAllocator));
+    FakeCameraMediaController restartedMedia;
+    DefaultCameraAVStreamManagementDelegate restartedDelegate(restartedMedia, MakeDelegateConfig());
+    CameraAVStreamManagementCluster restartedCluster(MakeClusterArgs(restartedDelegate));
     ASSERT_SUCCESS(restartedCluster.Startup(mTester.GetServerClusterContext()));
 
     EXPECT_EQ(restartedMedia.startedVideoStreams.size(), 1u);
     EXPECT_EQ(restartedMedia.startedAudioStreams.size(), 1u);
     EXPECT_EQ(restartedMedia.startedSnapshotStreams.size(), 1u);
+    EXPECT_EQ(restartedCluster.GetCurrentFrameRate(), 30u);
+    // Media controller still receives privacy state on startup even when PrivacyObserver is null.
+    EXPECT_EQ(restartedMedia.privacyUpdates.size(), 1u);
 
     restartedCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
     // Restart original cluster so TearDown() shuts down cleanly.

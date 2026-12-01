@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <app/CASESessionManager.h>
 #include <credentials/FabricTable.h>
 #include <lib/core/CHIPPersistentStorageDelegate.h>
 #include <lib/support/TimerDelegate.h>
@@ -119,7 +120,8 @@ void OnProxyDeviceEvent(const DeviceLayer::ChipDeviceEvent * event, intptr_t)
 
 template <typename Factory>
 void RegisterDeviceFactoryOverrides(Factory & factory, TimerDelegate & timerDelegate, FabricTable & fabricTable,
-                                    PersistentStorageDelegate * storageDelegate, PosixAudioManager & audioManager)
+                                    CASESessionManager & caseSessionManager, PersistentStorageDelegate * storageDelegate,
+                                    PosixAudioManager & audioManager)
 {
 #if defined(__linux__) && (CONFIG_NETWORK_LAYER_BLE || CHIP_DEVICE_CONFIG_ENABLE_WIFIPAF) && ALL_DEVICES_ENABLE_COMMISSIONING_PROXY
     {
@@ -197,8 +199,12 @@ void RegisterDeviceFactoryOverrides(Factory & factory, TimerDelegate & timerDele
        // ALL_DEVICES_ENABLE_COMMISSIONING_PROXY
 
 #if ALL_DEVICES_ENABLE_CAMERA
-    factory.RegisterCreator("camera", [&fabricTable]() {
-        return Factory::template MakeDevice<LoggingCamera>(LoggingCamera::Context{ .fabricTable = fabricTable });
+    factory.RegisterCreator("camera", [&fabricTable, &caseSessionManager, &timerDelegate]() {
+        return Factory::template MakeDevice<LoggingCamera>(LoggingCamera::Context{
+            .fabricTable        = fabricTable,
+            .caseSessionManager = caseSessionManager,
+            .timerDelegate      = timerDelegate,
+        });
     });
 #endif
 

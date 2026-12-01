@@ -18,7 +18,7 @@
 
 #pragma once
 
-#include <app/clusters/camera-av-stream-management-server/Types.h>
+#include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementTypes.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
 
@@ -30,20 +30,28 @@ namespace app {
 namespace Clusters {
 namespace CameraAvStreamManagement {
 
+/// Snapshot of AVSM privacy mode attributes pushed to CameraMediaController.
+struct PrivacyState
+{
+    bool hardPrivacyModeOn                = false;
+    bool softLivestreamPrivacyModeEnabled = false;
+    bool softRecordingPrivacyModeEnabled  = false;
+};
+
 /**
- * Platform media control seam invoked by StreamAllocator on the Matter thread.
+ * Platform media controller seam invoked by DefaultCameraAVStreamManagementDelegate on the Matter thread.
  *
  * The SDK owns stream capability matching, allocation, ref-counting, and cluster attributes;
  * the platform starts/stops allocated streams, captures snapshots, and optionally reacts to
- * AVSM attribute or stream option changes.
+ * privacy mode, attribute, or stream option changes.
  */
-class MediaControl
+class CameraMediaController
 {
 public:
-    virtual ~MediaControl() = default;
+    virtual ~CameraMediaController() = default;
 
     /// Starts encoding/capturing for the allocated video stream.
-    /// Note: `stream.keyFrameInterval` is in milliseconds (`0..65500`, where `0` disables
+    /// `stream.keyFrameInterval` is in milliseconds (`0..65500`, where `0` disables
     /// periodic key-frames per Matter AVSM specification).
     virtual CHIP_ERROR StartVideoStream(const VideoStreamStruct & stream)       = 0;
     virtual CHIP_ERROR StopVideoStream(uint16_t streamId)                       = 0;
@@ -65,6 +73,14 @@ public:
     {
         return CHIP_NO_ERROR;
     }
+
+    /// Notified on the Matter thread when AVSM privacy attributes are loaded or changed.
+    virtual void OnPrivacyModeChanged(const PrivacyState & privacy) {}
+
+    /// Returns the active video capture frame rate (Hz) if tracked by the controller.
+    /// When present, DefaultCameraAVStreamManagementDelegate updates the cluster's
+    /// CurrentFrameRate attribute after video stream start, modify, stop, and restore.
+    virtual std::optional<uint16_t> GetActiveVideoFrameRate() const { return std::nullopt; }
 
     virtual void OnAttributeChanged(AttributeId attributeId) {}
 };

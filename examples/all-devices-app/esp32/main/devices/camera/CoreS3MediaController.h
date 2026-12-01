@@ -18,10 +18,10 @@
 
 #pragma once
 
+#include "Esp32PeerConnection.h"
 #include "sdkconfig.h"
 
-#include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementCluster.h>
-#include <app/clusters/camera-av-stream-management-server/MediaControl.h>
+#include <app/clusters/camera-av-stream-management-server/CameraMediaController.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -38,13 +38,13 @@
 namespace chip::app {
 
 /**
- * @brief ESP32-S3 camera capture and software H.264 / JPEG media controller.
+ * @brief M5Stack CoreS3 camera capture and software H.264 / JPEG media controller.
  *
  * Captures 320x240 YUYV frames from the onboard GC0308 sensor via V4L2,
  * encodes Annex-B H.264 video for active WebRTC sinks on a dedicated PSRAM-backed
  * FreeRTOS task, and encodes JPEG frames on demand for CaptureSnapshot.
  */
-class Esp32MediaControl : public Clusters::CameraAvStreamManagement::MediaControl
+class CoreS3MediaController : public Clusters::CameraAvStreamManagement::CameraMediaController, public Esp32VideoSource
 {
 public:
     static constexpr uint16_t kVideoWidth    = 320;
@@ -54,24 +54,18 @@ public:
     static constexpr uint16_t kTargetFps     = CONFIG_ALL_DEVICES_CAMERA_FPS;
     static constexpr uint32_t kTargetBitrate = CONFIG_ALL_DEVICES_CAMERA_BITRATE_BPS;
 
-    class VideoFrameSink
-    {
-    public:
-        virtual ~VideoFrameSink()                                                                     = default;
-        virtual void OnVideoFrame(uint32_t ptsMs, const uint8_t * data, size_t size, bool isKeyframe) = 0;
-    };
+    CoreS3MediaController() = default;
+    ~CoreS3MediaController() override;
 
-    Esp32MediaControl() = default;
-    ~Esp32MediaControl() override;
+    // Esp32VideoSource
+    void AddVideoSink(Esp32VideoFrameSink * sink) override;
+    void RemoveVideoSink(Esp32VideoFrameSink * sink) override;
+    void RequestKeyframe() override;
+    uint16_t GetVideoWidth() const override { return kVideoWidth; }
+    uint16_t GetVideoHeight() const override { return kVideoHeight; }
+    uint16_t GetActiveVideoFps() const override { return mActiveVideoFps.load(std::memory_order_acquire); }
 
-    void SetAvsmCluster(Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster * cluster);
-
-    void AddVideoSink(VideoFrameSink * sink);
-    void RemoveVideoSink(VideoFrameSink * sink);
-    void RequestKeyframe();
-    uint16_t GetActiveVideoFps() const { return mActiveVideoFps.load(std::memory_order_acquire); }
-
-    // MediaControl interface (called on the Matter thread)
+    // CameraMediaController (called on the Matter thread)
     CHIP_ERROR StartVideoStream(const Clusters::CameraAvStreamManagement::VideoStreamStruct & stream) override;
     CHIP_ERROR StopVideoStream(uint16_t streamId) override;
     CHIP_ERROR StartAudioStream(const Clusters::CameraAvStreamManagement::AudioStreamStruct & stream) override;
@@ -81,7 +75,8 @@ public:
     CHIP_ERROR CaptureSnapshot(std::optional<uint16_t> streamId,
                                const Clusters::CameraAvStreamManagement::VideoResolutionStruct & resolution,
                                Clusters::CameraAvStreamManagement::ImageSnapshot & outSnapshot) override;
-    void OnAttributeChanged(AttributeId attributeId) override;
+    void OnPrivacyModeChanged(const Clusters::CameraAvStreamManagement::PrivacyState & privacy) override;
+    std::optional<uint16_t> GetActiveVideoFrameRate() const override;
 
 private:
     struct ActiveSnapshotStream
@@ -94,19 +89,18 @@ private:
     void StopCaptureTaskLocked();
     CHIP_ERROR CaptureSingleYuyvFrame(uint8_t * destBuf, size_t destSize);
     CHIP_ERROR EnsureCameraBspStartedLocked();
-    void RefreshPrivacyState();
     void DispatchVideoFrame(uint32_t ptsMs, const uint8_t * data, size_t size, bool isKeyframe);
     uint8_t ResolveSnapshotQuality(std::optional<uint16_t> streamId);
 
     static void CaptureTaskEntry(void * arg);
     void RunCaptureLoop();
 
-    Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster * mAvsmCluster = nullptr;
     std::atomic<bool> mPrivacyBlocked{ false };
     std::atomic<bool> mKeyframeRequested{ true };
 
     // Active video encoder parameters updated on Matter thread and read by capture task.
     std::atomic<uint16_t> mActiveVideoFps{ kTargetFps };
+    std::atomic<uint16_t> mCurrentFrameRate{ 0 };
     std::atomic<uint8_t> mConfigFps{ static_cast<uint8_t>(kTargetFps) };
     std::atomic<uint8_t> mConfigGop{ 32 };
     std::atomic<uint32_t> mConfigBitrate{ kTargetBitrate };
@@ -140,7 +134,7 @@ private:
 
     // Protected sinks list. Lock order: mSinksMutex must always be acquired before any sink lock.
     std::mutex mSinksMutex;
-    std::vector<VideoFrameSink *> mSinks;
+    std::vector<Esp32VideoFrameSink *> mSinks;
 };
 
 } // namespace chip::app

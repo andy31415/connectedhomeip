@@ -24,11 +24,17 @@ source_set("camera") {
   public_deps = [
     "${chip_root}/examples/all-devices-app/all-devices-common/device/api:single-endpoint-device",
     "${chip_root}/src/app/clusters/camera-av-stream-management-server",
+    "${chip_root}/src/app/clusters/camera-av-stream-management-server:default-delegate",
+    "${chip_root}/src/app/clusters/camera-av-stream-management-server:media-controller",
     "${chip_root}/src/app/clusters/webrtc-transport-provider-server",
+    "${chip_root}/src/app/clusters/webrtc-transport-provider-server:default-delegate",
+    "${chip_root}/src/app/webrtc:peer-connection",
+    "${chip_root}/src/app/webrtc:requestor-client",
     "${chip_root}/src/credentials",
     "${chip_root}/src/data-model-providers/codedriven",
     "${chip_root}/src/lib/core:error",
     "${chip_root}/src/lib/support",
+    "${chip_root}/src/lib/support:timer-delegate",
     "${chip_root}/zzz_generated/app-common/clusters/WebRTCTransportRequestor:ids",
     "${chip_root}/zzz_generated/app-common/devices/",
   ]

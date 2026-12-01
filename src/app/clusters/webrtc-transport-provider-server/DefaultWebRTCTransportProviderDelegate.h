@@ -41,35 +41,37 @@ namespace Clusters {
 namespace WebRTCTransportProvider {
 
 /**
- * SDK implementation of WebRTCTransportProvider::Delegate owning session state,
+ * Default SDK implementation of WebRTCTransportProvider::Delegate owning session state,
  * connection timeout timers, SFrame validation, AVSM stream validation/ref-counting,
  * privacy-mode enforcement, and outbound WebRTCTransportRequestor signaling.
  *
  * Lifetime: Call Shutdown() and detach cluster pointers via SetWebRTCTransportProvider(nullptr)
  * and SetAvsmCluster(nullptr) before destroying either cluster instance.
  */
-class WebRTCProviderSessionDelegate : public Delegate,
-                                      public CameraAvStreamManagement::PrivacyObserver,
-                                      public webrtc::WebRTCTransportRequestorClient::Callback
+class DefaultWebRTCTransportProviderDelegate : public Delegate,
+                                               public CameraAvStreamManagement::PrivacyObserver,
+                                               public WebRTC::WebRTCTransportRequestorClient::Callback
 {
 public:
     struct Context
     {
-        webrtc::PeerConnectionFactory & peerFactory;
-        webrtc::WebRTCTransportRequestorClient & requestorClient;
+        WebRTC::PeerConnectionFactory & peerFactory;
+        WebRTC::WebRTCTransportRequestorClient & requestorClient;
         TimerDelegate & timerDelegate;
         CameraAvStreamManagement::CameraAVStreamManagementCluster * avsmCluster = nullptr;
-        std::function<bool()> isUtcTimeNull                                     = nullptr;
-        uint8_t maxConcurrentSessions                                           = 5;
-        uint32_t connectionTimeoutSeconds                                       = 30;
-        bool deferredOffer                                                      = false;
+        /// Optional override for UTC clock availability check. When null, queries
+        /// System::SystemClock().GetClock_RealTime().
+        std::function<bool()> isUtcTimeNull = nullptr;
+        uint8_t maxConcurrentSessions       = 5;
+        uint32_t connectionTimeoutSeconds   = 30;
+        bool deferredOffer                  = false;
     };
 
-    explicit WebRTCProviderSessionDelegate(Context context);
-    ~WebRTCProviderSessionDelegate() override;
+    explicit DefaultWebRTCTransportProviderDelegate(Context context);
+    ~DefaultWebRTCTransportProviderDelegate() override;
 
-    WebRTCProviderSessionDelegate(const WebRTCProviderSessionDelegate &)             = delete;
-    WebRTCProviderSessionDelegate & operator=(const WebRTCProviderSessionDelegate &) = delete;
+    DefaultWebRTCTransportProviderDelegate(const DefaultWebRTCTransportProviderDelegate &)             = delete;
+    DefaultWebRTCTransportProviderDelegate & operator=(const DefaultWebRTCTransportProviderDelegate &) = delete;
 
     void SetAvsmCluster(CameraAvStreamManagement::CameraAVStreamManagementCluster * avsmCluster)
     {
@@ -109,7 +111,7 @@ public:
     void OnSoftRecordingPrivacyModeChanged(bool enabled) override;
     void OnHardPrivacyModeChanged(bool enabled) override;
 
-    // webrtc::WebRTCTransportRequestorClient::Callback
+    // WebRTC::WebRTCTransportRequestorClient::Callback
     void OnCommandResult(uint16_t sessionId, CHIP_ERROR err, Protocols::InteractionModel::Status status) override;
 
 private:
@@ -134,7 +136,7 @@ private:
 
     struct PendingLocalDescription
     {
-        webrtc::SdpType type = webrtc::SdpType::kOffer;
+        WebRTC::SdpType type = WebRTC::SdpType::kOffer;
         std::string sdp;
     };
 
@@ -148,7 +150,7 @@ private:
         };
 
         std::vector<OwnedIceServer> iceServers;
-        std::optional<webrtc::IceTransportPolicy> iceTransportPolicy;
+        std::optional<WebRTC::IceTransportPolicy> iceTransportPolicy;
         std::optional<uint16_t> sFrameCipherSuite;
         std::vector<uint8_t> sFrameBaseKey;
         std::vector<uint8_t> sFrameKid;
@@ -156,56 +158,56 @@ private:
 
     struct Session
     {
-        class EventsAdapter : public webrtc::PeerConnection::Events
+        class EventsAdapter : public WebRTC::PeerConnection::Events
         {
         public:
-            EventsAdapter(WebRTCProviderSessionDelegate & ownerRef, uint16_t id) : owner(ownerRef), sessionId(id) {}
-            void OnLocalDescription(webrtc::SdpType type, CharSpan sdp) override
+            EventsAdapter(DefaultWebRTCTransportProviderDelegate & ownerRef, uint16_t id) : owner(ownerRef), sessionId(id) {}
+            void OnLocalDescription(WebRTC::SdpType type, CharSpan sdp) override
             {
                 owner.OnPeerLocalDescription(sessionId, type, sdp);
             }
-            void OnLocalCandidate(const webrtc::IceCandidate & candidate) override
+            void OnLocalCandidate(const WebRTC::IceCandidate & candidate) override
             {
                 owner.OnPeerLocalCandidate(sessionId, candidate);
             }
             void OnConnected() override { owner.OnPeerConnected(sessionId); }
             void OnClosed() override { owner.OnPeerClosed(sessionId); }
 
-            WebRTCProviderSessionDelegate & owner;
+            DefaultWebRTCTransportProviderDelegate & owner;
             uint16_t sessionId;
         };
 
         class TimeoutTimer : public TimerContext
         {
         public:
-            TimeoutTimer(WebRTCProviderSessionDelegate & ownerRef, uint16_t id) : owner(ownerRef), sessionId(id) {}
+            TimeoutTimer(DefaultWebRTCTransportProviderDelegate & ownerRef, uint16_t id) : owner(ownerRef), sessionId(id) {}
             void TimerFired() override { owner.OnSessionTimeout(sessionId); }
 
-            WebRTCProviderSessionDelegate & owner;
+            DefaultWebRTCTransportProviderDelegate & owner;
             uint16_t sessionId;
         };
 
         class PendingEndTimer : public TimerContext
         {
         public:
-            PendingEndTimer(WebRTCProviderSessionDelegate & ownerRef, uint16_t id) : owner(ownerRef), sessionId(id) {}
+            PendingEndTimer(DefaultWebRTCTransportProviderDelegate & ownerRef, uint16_t id) : owner(ownerRef), sessionId(id) {}
             void TimerFired() override { owner.OnPendingEndTimerFired(sessionId); }
 
-            WebRTCProviderSessionDelegate & owner;
+            DefaultWebRTCTransportProviderDelegate & owner;
             uint16_t sessionId;
         };
 
         class SignalTimer : public TimerContext
         {
         public:
-            SignalTimer(WebRTCProviderSessionDelegate & ownerRef, uint16_t id) : owner(ownerRef), sessionId(id) {}
+            SignalTimer(DefaultWebRTCTransportProviderDelegate & ownerRef, uint16_t id) : owner(ownerRef), sessionId(id) {}
             void TimerFired() override { owner.OnSignalTimerFired(sessionId); }
 
-            WebRTCProviderSessionDelegate & owner;
+            DefaultWebRTCTransportProviderDelegate & owner;
             uint16_t sessionId;
         };
 
-        Session(WebRTCProviderSessionDelegate & owner, uint16_t id) :
+        Session(DefaultWebRTCTransportProviderDelegate & owner, uint16_t id) :
             sessionId(id), events(owner, id), timeoutTimer(owner, id), pendingEndTimer(owner, id), signalTimer(owner, id)
         {}
 
@@ -227,7 +229,7 @@ private:
         std::optional<DeferredOfferParams> deferredOfferParams;
         std::vector<BufferedCandidate> pendingLocalCandidates;
         std::vector<BufferedCandidate> pendingRemoteCandidates;
-        std::unique_ptr<webrtc::PeerConnection> peerConnection;
+        std::unique_ptr<WebRTC::PeerConnection> peerConnection;
 
         EventsAdapter events;
         TimeoutTimer timeoutTimer;
@@ -235,18 +237,19 @@ private:
         SignalTimer signalTimer;
     };
 
-    void OnPeerLocalDescription(uint16_t sessionId, webrtc::SdpType type, CharSpan sdp);
-    void OnPeerLocalCandidate(uint16_t sessionId, const webrtc::IceCandidate & candidate);
+    void OnPeerLocalDescription(uint16_t sessionId, WebRTC::SdpType type, CharSpan sdp);
+    void OnPeerLocalCandidate(uint16_t sessionId, const WebRTC::IceCandidate & candidate);
     void OnPeerConnected(uint16_t sessionId);
     void OnPeerClosed(uint16_t sessionId);
     void OnSessionTimeout(uint16_t sessionId);
     void OnPendingEndTimerFired(uint16_t sessionId);
     void OnSignalTimerFired(uint16_t sessionId);
+    void StartDeferredOffer(Session & session);
 
-    void SendLocalDescription(uint16_t sessionId, webrtc::SdpType type, CharSpan sdp);
+    void SendLocalDescription(uint16_t sessionId, WebRTC::SdpType type, CharSpan sdp);
     void FlushPendingCandidates(Session & session);
     CHIP_ERROR FlushPendingRemoteCandidates(Session & session);
-    void SendSingleCandidate(const Session & session, const webrtc::IceCandidate & candidate);
+    void SendSingleCandidate(const Session & session, const WebRTC::IceCandidate & candidate);
     void CleanupSession(uint16_t sessionId);
 
     template <typename Predicate>

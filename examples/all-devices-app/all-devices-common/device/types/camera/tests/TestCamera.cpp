@@ -23,6 +23,7 @@
 #include <lib/support/tests/ExtraPwTestMacros.h>
 #include <pw_unit_test/framework.h>
 
+#include <app/CASESessionManager.h>
 #include <app/server-cluster/testing/ClusterTester.h>
 #include <app/server-cluster/testing/FabricTestFixture.h>
 #include <app/server-cluster/testing/TestServerClusterContext.h>
@@ -34,6 +35,7 @@
 #include <clusters/WebRTCTransportRequestor/ClusterId.h>
 #include <data-model-providers/codedriven/CodeDrivenDataModelProvider.h>
 #include <devices/Types.h>
+#include <lib/support/TimerDelegateMock.h>
 #include <platform/CHIPDeviceLayer.h>
 
 #include <algorithm>
@@ -62,16 +64,27 @@ public:
 
     void TearDown() override { ASSERT_SUCCESS(mFabricFixture.TearDownTestFabric(mTestFabricIndex)); }
 
+    LoggingCamera::Context MakeLoggingCameraContext()
+    {
+        return LoggingCamera::Context{
+            .fabricTable        = mFabricFixture.GetFabricTable(),
+            .caseSessionManager = mCaseSessionManager,
+            .timerDelegate      = mTimerDelegate,
+        };
+    }
+
 protected:
     Testing::TestServerClusterContext mContext;
     CodeDrivenDataModelProvider mProvider{ mContext.StorageDelegate(), mContext.AttributePersistenceProvider() };
     Testing::FabricTestFixture mFabricFixture{ &mContext.StorageDelegate() };
+    CASESessionManager mCaseSessionManager;
+    TimerDelegateMock mTimerDelegate;
     FabricIndex mTestFabricIndex = kMinValidFabricIndex;
 };
 
 TEST_F(TestCamera, CameraRegistrationDescriptorAndTeardown)
 {
-    LoggingCamera camera(LoggingCamera::Context{ .fabricTable = mFabricFixture.GetFabricTable() });
+    LoggingCamera camera(MakeLoggingCameraContext());
 
     ASSERT_SUCCESS(camera.Register(kCameraEndpoint, mProvider));
     EXPECT_EQ(camera.GetEndpointId(), kCameraEndpoint);
@@ -123,18 +136,18 @@ TEST_F(TestCamera, CameraRejectsMissingMandatoryFeaturesOrEmptyConfig)
 {
     Camera::Config missingVideo = LoggingCamera::DefaultConfig();
     missingVideo.features.Clear(CameraAvStreamManagement::Feature::kVideo);
-    LoggingCamera badFeatureCamera(LoggingCamera::Context{ .fabricTable = mFabricFixture.GetFabricTable() }, missingVideo);
+    LoggingCamera badFeatureCamera(MakeLoggingCameraContext(), missingVideo);
     EXPECT_EQ(badFeatureCamera.Register(kCameraEndpoint, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
 
     Camera::Config emptyUsages = LoggingCamera::DefaultConfig();
     emptyUsages.supportedStreamUsages.clear();
-    LoggingCamera emptyUsagesCamera(LoggingCamera::Context{ .fabricTable = mFabricFixture.GetFabricTable() }, emptyUsages);
+    LoggingCamera emptyUsagesCamera(MakeLoggingCameraContext(), emptyUsages);
     EXPECT_EQ(emptyUsagesCamera.Register(kCameraEndpoint, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
 }
 
 TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
 {
-    LoggingCamera camera(LoggingCamera::Context{ .fabricTable = mFabricFixture.GetFabricTable() });
+    LoggingCamera camera(MakeLoggingCameraContext());
     ASSERT_SUCCESS(camera.Register(kCameraEndpoint, mProvider));
     ASSERT_SUCCESS(mProvider.Startup(mContext.ImContext()));
 
@@ -157,6 +170,22 @@ TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
         EXPECT_GT(sensorParams.sensorWidth, 0U);
         EXPECT_GT(sensorParams.sensorHeight, 0U);
 
+        CameraAvStreamManagement::Commands::VideoStreamAllocate::Type videoAllocCmd;
+        videoAllocCmd.streamUsage      = Globals::StreamUsageEnum::kLiveView;
+        videoAllocCmd.videoCodec       = VideoCodecEnum::kH264;
+        videoAllocCmd.minFrameRate     = 15;
+        videoAllocCmd.maxFrameRate     = 30;
+        videoAllocCmd.minResolution    = { 320, 240 };
+        videoAllocCmd.maxResolution    = { 640, 480 };
+        videoAllocCmd.minBitRate       = 500000;
+        videoAllocCmd.maxBitRate       = 2000000;
+        videoAllocCmd.keyFrameInterval = 1000;
+
+        auto videoAllocResult = avsmTester.Invoke(CameraAvStreamManagement::Commands::VideoStreamAllocate::Id, videoAllocCmd);
+        ASSERT_TRUE(videoAllocResult.IsSuccess());
+        ASSERT_TRUE(videoAllocResult.response.has_value());
+        EXPECT_EQ(camera.CameraAVStreamManagementCluster().GetCurrentFrameRate(), 30U);
+
         CameraAvStreamManagement::Commands::SnapshotStreamAllocate::Type allocCmd;
         allocCmd.imageCodec    = ImageCodecEnum::kJpeg;
         allocCmd.maxFrameRate  = 30;
@@ -177,9 +206,8 @@ TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
         ASSERT_GE(captureResult.response->data.size(), 2U);
         EXPECT_EQ(captureResult.response->data[0], 0xFF);
         EXPECT_EQ(captureResult.response->data[1], 0xD8);
-    }
 
-    {
+        // SolicitOffer exercises DefaultWebRTCTransportProviderDelegate and fails cleanly at NullPeerConnectionFactory.
         ClusterTester webrtcTester(camera.WebRTCTransportProviderCluster());
         WebRTCTransportProvider::Attributes::CurrentSessions::TypeInfo::DecodableType sessions;
         ASSERT_EQ(webrtcTester.ReadAttribute(WebRTCTransportProvider::Attributes::CurrentSessions::Id, sessions), CHIP_NO_ERROR);
@@ -190,10 +218,17 @@ TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
         WebRTCTransportProvider::Commands::SolicitOffer::Type solicitCmd;
         solicitCmd.streamUsage           = Globals::StreamUsageEnum::kLiveView;
         solicitCmd.originatingEndpointID = 1;
-        solicitCmd.videoStreams.SetValue(DataModel::List<const uint16_t>());
+        solicitCmd.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(videoAllocResult.response->videoStreamID));
 
         auto solicitResult = webrtcTester.Invoke(WebRTCTransportProvider::Commands::SolicitOffer::Id, solicitCmd);
         EXPECT_FALSE(solicitResult.IsSuccess());
+        EXPECT_TRUE(camera.WebRTCTransportProviderCluster().GetCurrentSessions().empty());
+        EXPECT_EQ(camera.CameraAVStreamManagementCluster().GetAllocatedVideoStreams()[0].referenceCount, 0U);
+
+        CameraAvStreamManagement::Commands::VideoStreamDeallocate::Type videoDeallocCmd;
+        videoDeallocCmd.videoStreamID = videoAllocResult.response->videoStreamID;
+        EXPECT_TRUE(avsmTester.Invoke(CameraAvStreamManagement::Commands::VideoStreamDeallocate::Id, videoDeallocCmd).IsSuccess());
+        EXPECT_EQ(camera.CameraAVStreamManagementCluster().GetCurrentFrameRate(), 0U);
     }
 
     camera.Unregister(mProvider);

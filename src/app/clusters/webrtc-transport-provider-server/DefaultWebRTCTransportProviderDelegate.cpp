@@ -16,10 +16,11 @@
  *    limitations under the License.
  */
 
-#include <app/clusters/webrtc-transport-provider-server/WebRTCProviderSessionDelegate.h>
+#include <app/clusters/webrtc-transport-provider-server/DefaultWebRTCTransportProviderDelegate.h>
 
 #include <lib/support/CodeUtils.h>
 #include <lib/support/logging/CHIPLogging.h>
+#include <system/SystemClock.h>
 
 #include <algorithm>
 #include <cctype>
@@ -42,7 +43,7 @@ bool ValidateSdpFields(std::string_view sdp)
 {
     if (sdp.empty())
     {
-        ChipLogError(Camera, "WebRTCProviderSessionDelegate: SDP is empty");
+        ChipLogError(Camera, "WebRTC provider delegate: SDP is empty");
         return false;
     }
 
@@ -54,7 +55,7 @@ bool ValidateSdpFields(std::string_view sdp)
     {
         if (sdp.find(field) == std::string_view::npos)
         {
-            ChipLogError(Camera, "WebRTCProviderSessionDelegate: SDP missing required field %.*s", static_cast<int>(field.size()),
+            ChipLogError(Camera, "WebRTC provider delegate: SDP missing required field %.*s", static_cast<int>(field.size()),
                          field.data());
             return false;
         }
@@ -63,7 +64,7 @@ bool ValidateSdpFields(std::string_view sdp)
     return true;
 }
 
-std::optional<webrtc::IceTransportPolicy> ParseIceTransportPolicy(const Optional<std::string> & policyOpt)
+std::optional<WebRTC::IceTransportPolicy> ParseIceTransportPolicy(const Optional<std::string> & policyOpt)
 {
     if (!policyOpt.HasValue())
     {
@@ -74,11 +75,11 @@ std::optional<webrtc::IceTransportPolicy> ParseIceTransportPolicy(const Optional
     std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (lower == "relay")
     {
-        return webrtc::IceTransportPolicy::kRelay;
+        return WebRTC::IceTransportPolicy::kRelay;
     }
     if (lower == "all")
     {
-        return webrtc::IceTransportPolicy::kAll;
+        return WebRTC::IceTransportPolicy::kAll;
     }
     return std::nullopt;
 }
@@ -96,7 +97,7 @@ struct IceServerSpanView
 
     std::vector<CharSpan> flatUrls;
     std::vector<ServerRange> ranges;
-    std::vector<webrtc::IceServer> servers;
+    std::vector<WebRTC::IceServer> servers;
 
     CHIP_ERROR Init(const Optional<std::vector<ICEServerDecodableStruct>> & matterServers)
     {
@@ -136,7 +137,7 @@ struct IceServerSpanView
         servers.reserve(ranges.size());
         for (const auto & range : ranges)
         {
-            servers.push_back(webrtc::IceServer{
+            servers.push_back(WebRTC::IceServer{
                 .urls       = Span<const CharSpan>(flatUrls.data() + range.urlOffset, range.urlCount),
                 .username   = range.username,
                 .credential = range.credential,
@@ -164,14 +165,14 @@ CHIP_ERROR ValidateStreamsExist(const std::vector<uint16_t> & requestedIds, cons
 
 } // namespace
 
-WebRTCProviderSessionDelegate::WebRTCProviderSessionDelegate(Context context) : mContext(std::move(context)) {}
+DefaultWebRTCTransportProviderDelegate::DefaultWebRTCTransportProviderDelegate(Context context) : mContext(std::move(context)) {}
 
-WebRTCProviderSessionDelegate::~WebRTCProviderSessionDelegate()
+DefaultWebRTCTransportProviderDelegate::~DefaultWebRTCTransportProviderDelegate()
 {
     Shutdown();
 }
 
-void WebRTCProviderSessionDelegate::Shutdown()
+void DefaultWebRTCTransportProviderDelegate::Shutdown()
 {
     std::vector<uint16_t> sessionIds;
     sessionIds.reserve(mSessions.size());
@@ -186,13 +187,13 @@ void WebRTCProviderSessionDelegate::Shutdown()
     }
 }
 
-WebRTCProviderSessionDelegate::Session * WebRTCProviderSessionDelegate::FindSession(uint16_t sessionId)
+DefaultWebRTCTransportProviderDelegate::Session * DefaultWebRTCTransportProviderDelegate::FindSession(uint16_t sessionId)
 {
     auto it = mSessions.find(sessionId);
     return (it != mSessions.end()) ? it->second.get() : nullptr;
 }
 
-void WebRTCProviderSessionDelegate::PopulateOutSession(const Session & session, WebRTCSessionStruct & outSession)
+void DefaultWebRTCTransportProviderDelegate::PopulateOutSession(const Session & session, WebRTCSessionStruct & outSession)
 {
     outSession.id             = session.sessionId;
     outSession.peerNodeID     = session.peer.GetNodeId();
@@ -223,8 +224,8 @@ void WebRTCProviderSessionDelegate::PopulateOutSession(const Session & session, 
     }
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::HandleSolicitOffer(const OfferRequestArgs & args, WebRTCSessionStruct & outSession,
-                                                             bool & outDeferredOffer)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleSolicitOffer(const OfferRequestArgs & args,
+                                                                      WebRTCSessionStruct & outSession, bool & outDeferredOffer)
 {
     outDeferredOffer = false;
 
@@ -243,7 +244,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleSolicitOffer(const OfferRequestA
 
     if (mSessions.size() >= mContext.maxConcurrentSessions)
     {
-        ChipLogProgress(Camera, "WebRTCProviderSessionDelegate: max concurrent sessions (%u) reached on SolicitOffer",
+        ChipLogProgress(Camera, "WebRTC provider delegate: max concurrent sessions (%u) reached on SolicitOffer",
                         mContext.maxConcurrentSessions);
         session->state            = SessionState::kPendingEnd;
         session->pendingEndReason = WebRTCEndReasonEnum::kOutOfResources;
@@ -313,19 +314,19 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleSolicitOffer(const OfferRequestA
     IceServerSpanView iceServers;
     ReturnErrorOnFailure(iceServers.Init(args.iceServers));
 
-    std::optional<webrtc::SFrameConfig> sFrameConfig;
+    std::optional<WebRTC::SFrameConfig> sFrameConfig;
     if (args.sFrameConfig.HasValue())
     {
-        sFrameConfig = webrtc::SFrameConfig{
+        sFrameConfig = WebRTC::SFrameConfig{
             .cipherSuite = args.sFrameConfig.Value().cipherSuite,
             .baseKey     = args.sFrameConfig.Value().baseKey,
             .kid         = args.sFrameConfig.Value().kid,
         };
     }
 
-    webrtc::PeerConnectionFactory::SessionConfig config{
+    WebRTC::PeerConnectionFactory::SessionConfig config{
         .sessionId          = args.sessionId,
-        .iceServers         = Span<const webrtc::IceServer>(iceServers.servers.data(), iceServers.servers.size()),
+        .iceServers         = Span<const WebRTC::IceServer>(iceServers.servers.data(), iceServers.servers.size()),
         .iceTransportPolicy = ParseIceTransportPolicy(args.iceTransportPolicy),
         .sFrameConfig       = sFrameConfig,
         .videoStreamIds     = Span<const uint16_t>(session->videoStreams.data(), session->videoStreams.size()),
@@ -376,7 +377,8 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleSolicitOffer(const OfferRequestA
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideOffer(const ProvideOfferRequestArgs & args, WebRTCSessionStruct & outSession)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideOffer(const ProvideOfferRequestArgs & args,
+                                                                      WebRTCSessionStruct & outSession)
 {
     if (!ValidateSdpFields(std::string_view(args.sdp.data(), args.sdp.size())))
     {
@@ -392,7 +394,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideOffer(const ProvideOfferR
 
         std::vector<uint16_t> newVideoStreams = args.videoStreams.HasValue() ? args.videoStreams.Value() : existing->videoStreams;
         std::vector<uint16_t> newAudioStreams = args.audioStreams.HasValue() ? args.audioStreams.Value() : existing->audioStreams;
-        const bool streamsChanged             = (newVideoStreams != existing->videoStreams || newAudioStreams != existing->audioStreams);
+        const bool streamsChanged = (newVideoStreams != existing->videoStreams || newAudioStreams != existing->audioStreams);
 
         if (streamsChanged)
         {
@@ -403,7 +405,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideOffer(const ProvideOfferR
         existing->pendingLocalDescription.reset();
 
         CHIP_ERROR err =
-            existing->peerConnection->SetRemoteDescription(webrtc::SdpType::kOffer, CharSpan(args.sdp.data(), args.sdp.size()));
+            existing->peerConnection->SetRemoteDescription(WebRTC::SdpType::kOffer, CharSpan(args.sdp.data(), args.sdp.size()));
         if (err == CHIP_NO_ERROR)
         {
             err = existing->peerConnection->CreateAnswer();
@@ -455,7 +457,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideOffer(const ProvideOfferR
 
     if (mSessions.size() >= mContext.maxConcurrentSessions)
     {
-        ChipLogProgress(Camera, "WebRTCProviderSessionDelegate: max concurrent sessions (%u) reached on ProvideOffer",
+        ChipLogProgress(Camera, "WebRTC provider delegate: max concurrent sessions (%u) reached on ProvideOffer",
                         mContext.maxConcurrentSessions);
         return CHIP_IM_GLOBAL_STATUS(ResourceExhausted);
     }
@@ -463,10 +465,10 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideOffer(const ProvideOfferR
     IceServerSpanView iceServers;
     ReturnErrorOnFailure(iceServers.Init(args.iceServers));
 
-    std::optional<webrtc::SFrameConfig> sFrameConfig;
+    std::optional<WebRTC::SFrameConfig> sFrameConfig;
     if (args.sFrameConfig.HasValue())
     {
-        sFrameConfig = webrtc::SFrameConfig{
+        sFrameConfig = WebRTC::SFrameConfig{
             .cipherSuite = args.sFrameConfig.Value().cipherSuite,
             .baseKey     = args.sFrameConfig.Value().baseKey,
             .kid         = args.sFrameConfig.Value().kid,
@@ -486,9 +488,9 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideOffer(const ProvideOfferR
         session->audioStreams = args.audioStreams.Value();
     }
 
-    webrtc::PeerConnectionFactory::SessionConfig config{
+    WebRTC::PeerConnectionFactory::SessionConfig config{
         .sessionId          = args.sessionId,
-        .iceServers         = Span<const webrtc::IceServer>(iceServers.servers.data(), iceServers.servers.size()),
+        .iceServers         = Span<const WebRTC::IceServer>(iceServers.servers.data(), iceServers.servers.size()),
         .iceTransportPolicy = ParseIceTransportPolicy(args.iceTransportPolicy),
         .sFrameConfig       = sFrameConfig,
         .videoStreamIds     = Span<const uint16_t>(session->videoStreams.data(), session->videoStreams.size()),
@@ -520,7 +522,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideOffer(const ProvideOfferR
                                                             System::Clock::Seconds32(mContext.connectionTimeoutSeconds)));
     }
 
-    err = rawSession->peerConnection->SetRemoteDescription(webrtc::SdpType::kOffer, CharSpan(args.sdp.data(), args.sdp.size()));
+    err = rawSession->peerConnection->SetRemoteDescription(WebRTC::SdpType::kOffer, CharSpan(args.sdp.data(), args.sdp.size()));
     if (err == CHIP_NO_ERROR)
     {
         if (Session * live = FindSession(args.sessionId))
@@ -551,7 +553,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideOffer(const ProvideOfferR
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideAnswer(uint16_t sessionId, const std::string & sdpAnswer)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideAnswer(uint16_t sessionId, const std::string & sdpAnswer)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturnError(session != nullptr, CHIP_ERROR_INVALID_ARGUMENT);
@@ -564,14 +566,14 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideAnswer(uint16_t sessionId
 
     if (session->state == SessionState::kActive)
     {
-        ChipLogProgress(Camera, "WebRTCProviderSessionDelegate: ignoring duplicate answer for session %u", sessionId);
+        ChipLogProgress(Camera, "WebRTC provider delegate: ignoring duplicate answer for session %u", sessionId);
         return CHIP_NO_ERROR;
     }
 
     VerifyOrReturnError(session->state == SessionState::kWaitingRemoteAnswer, CHIP_ERROR_INCORRECT_STATE);
 
     ReturnErrorOnFailure(
-        session->peerConnection->SetRemoteDescription(webrtc::SdpType::kAnswer, CharSpan(sdpAnswer.data(), sdpAnswer.size())));
+        session->peerConnection->SetRemoteDescription(WebRTC::SdpType::kAnswer, CharSpan(sdpAnswer.data(), sdpAnswer.size())));
 
     if (Session * live = FindSession(sessionId))
     {
@@ -583,8 +585,8 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideAnswer(uint16_t sessionId
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideICECandidates(uint16_t sessionId,
-                                                                     const std::vector<ICECandidateStruct> & candidates)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleProvideICECandidates(uint16_t sessionId,
+                                                                              const std::vector<ICECandidateStruct> & candidates)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturnError(session != nullptr, CHIP_ERROR_INVALID_ARGUMENT);
@@ -612,7 +614,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideICECandidates(uint16_t se
 
     for (const auto & c : candidates)
     {
-        webrtc::IceCandidate ice{
+        WebRTC::IceCandidate ice{
             .candidate     = c.candidate,
             .sdpMid        = c.SDPMid.IsNull() ? std::nullopt : std::make_optional(c.SDPMid.Value()),
             .sdpMLineIndex = c.SDPMLineIndex.IsNull() ? std::nullopt : std::make_optional(c.SDPMLineIndex.Value()),
@@ -623,7 +625,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleProvideICECandidates(uint16_t se
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::HandleEndSession(uint16_t sessionId, WebRTCEndReasonEnum reasonCode)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::HandleEndSession(uint16_t sessionId, WebRTCEndReasonEnum reasonCode)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturnError(session != nullptr, CHIP_ERROR_INVALID_ARGUMENT);
@@ -632,16 +634,16 @@ CHIP_ERROR WebRTCProviderSessionDelegate::HandleEndSession(uint16_t sessionId, W
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::ValidateStreamUsage(StreamUsageEnum streamUsage,
-                                                              Optional<std::vector<uint16_t>> & videoStreams,
-                                                              Optional<std::vector<uint16_t>> & audioStreams)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::ValidateStreamUsage(StreamUsageEnum streamUsage,
+                                                                       Optional<std::vector<uint16_t>> & videoStreams,
+                                                                       Optional<std::vector<uint16_t>> & audioStreams)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
 
     const auto & supportedUsages = mContext.avsmCluster->GetSupportedStreamUsages();
     if (std::find(supportedUsages.begin(), supportedUsages.end(), streamUsage) == supportedUsages.end())
     {
-        ChipLogError(Camera, "WebRTCProviderSessionDelegate: stream usage %u not supported", to_underlying(streamUsage));
+        ChipLogError(Camera, "WebRTC provider delegate: stream usage %u not supported", to_underlying(streamUsage));
         return CHIP_ERROR_NOT_FOUND;
     }
 
@@ -696,7 +698,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::ValidateStreamUsage(StreamUsageEnum st
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::ValidateVideoStreamID(uint16_t videoStreamId)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::ValidateVideoStreamID(uint16_t videoStreamId)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
     const auto & allocated = mContext.avsmCluster->GetAllocatedVideoStreams();
@@ -705,7 +707,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::ValidateVideoStreamID(uint16_t videoSt
     return found ? CHIP_NO_ERROR : CHIP_ERROR_INVALID_ARGUMENT;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::ValidateAudioStreamID(uint16_t audioStreamId)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::ValidateAudioStreamID(uint16_t audioStreamId)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
     const auto & allocated = mContext.avsmCluster->GetAllocatedAudioStreams();
@@ -714,21 +716,21 @@ CHIP_ERROR WebRTCProviderSessionDelegate::ValidateAudioStreamID(uint16_t audioSt
     return found ? CHIP_NO_ERROR : CHIP_ERROR_INVALID_ARGUMENT;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::ValidateVideoStreams(const std::vector<uint16_t> & videoStreams)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::ValidateVideoStreams(const std::vector<uint16_t> & videoStreams)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
     return ValidateStreamsExist(videoStreams, mContext.avsmCluster->GetAllocatedVideoStreams(),
                                 [](const auto & stream) { return stream.videoStreamID; });
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::ValidateAudioStreams(const std::vector<uint16_t> & audioStreams)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::ValidateAudioStreams(const std::vector<uint16_t> & audioStreams)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
     return ValidateStreamsExist(audioStreams, mContext.avsmCluster->GetAllocatedAudioStreams(),
                                 [](const auto & stream) { return stream.audioStreamID; });
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::IsStreamUsageSupported(StreamUsageEnum streamUsage)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::IsStreamUsageSupported(StreamUsageEnum streamUsage)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
     const auto & priorities = mContext.avsmCluster->GetStreamUsagePriorities();
@@ -736,38 +738,38 @@ CHIP_ERROR WebRTCProviderSessionDelegate::IsStreamUsageSupported(StreamUsageEnum
     return found ? CHIP_NO_ERROR : CHIP_ERROR_NOT_FOUND;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::IsHardPrivacyModeActive(bool & isActive)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::IsHardPrivacyModeActive(bool & isActive)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
     isActive = mContext.avsmCluster->GetHardPrivacyModeOn();
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::IsSoftRecordingPrivacyModeActive(bool & isActive)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::IsSoftRecordingPrivacyModeActive(bool & isActive)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
     isActive = mContext.avsmCluster->GetSoftRecordingPrivacyModeEnabled();
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::IsSoftLivestreamPrivacyModeActive(bool & isActive)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::IsSoftLivestreamPrivacyModeActive(bool & isActive)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
     isActive = mContext.avsmCluster->GetSoftLivestreamPrivacyModeEnabled();
     return CHIP_NO_ERROR;
 }
 
-bool WebRTCProviderSessionDelegate::HasAllocatedVideoStreams()
+bool DefaultWebRTCTransportProviderDelegate::HasAllocatedVideoStreams()
 {
     return mContext.avsmCluster != nullptr && !mContext.avsmCluster->GetAllocatedVideoStreams().empty();
 }
 
-bool WebRTCProviderSessionDelegate::HasAllocatedAudioStreams()
+bool DefaultWebRTCTransportProviderDelegate::HasAllocatedAudioStreams()
 {
     return mContext.avsmCluster != nullptr && !mContext.avsmCluster->GetAllocatedAudioStreams().empty();
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::ValidateSFrameConfig(uint16_t cipherSuite, size_t baseKeyLength)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::ValidateSFrameConfig(uint16_t cipherSuite, size_t baseKeyLength)
 {
     size_t expectedLength = 0;
     switch (cipherSuite)
@@ -785,13 +787,20 @@ CHIP_ERROR WebRTCProviderSessionDelegate::ValidateSFrameConfig(uint16_t cipherSu
     return (baseKeyLength == expectedLength) ? CHIP_NO_ERROR : CHIP_ERROR_INVALID_ARGUMENT;
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::IsUTCTimeNull(bool & isNull)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::IsUTCTimeNull(bool & isNull)
 {
-    isNull = mContext.isUtcTimeNull ? mContext.isUtcTimeNull() : false;
+    if (mContext.isUtcTimeNull)
+    {
+        isNull = mContext.isUtcTimeNull();
+        return CHIP_NO_ERROR;
+    }
+
+    System::Clock::Microseconds64 utcTime;
+    isNull = (System::SystemClock().GetClock_RealTime(utcTime) != CHIP_NO_ERROR);
     return CHIP_NO_ERROR;
 }
 
-void WebRTCProviderSessionDelegate::OnSoftLivestreamPrivacyModeChanged(bool enabled)
+void DefaultWebRTCTransportProviderDelegate::OnSoftLivestreamPrivacyModeChanged(bool enabled)
 {
     if (!enabled)
     {
@@ -802,7 +811,7 @@ void WebRTCProviderSessionDelegate::OnSoftLivestreamPrivacyModeChanged(bool enab
         WebRTCEndReasonEnum::kPrivacyMode);
 }
 
-void WebRTCProviderSessionDelegate::OnSoftRecordingPrivacyModeChanged(bool enabled)
+void DefaultWebRTCTransportProviderDelegate::OnSoftRecordingPrivacyModeChanged(bool enabled)
 {
     if (!enabled)
     {
@@ -816,7 +825,7 @@ void WebRTCProviderSessionDelegate::OnSoftRecordingPrivacyModeChanged(bool enabl
         WebRTCEndReasonEnum::kPrivacyMode);
 }
 
-void WebRTCProviderSessionDelegate::OnHardPrivacyModeChanged(bool enabled)
+void DefaultWebRTCTransportProviderDelegate::OnHardPrivacyModeChanged(bool enabled)
 {
     if (!enabled)
     {
@@ -825,13 +834,13 @@ void WebRTCProviderSessionDelegate::OnHardPrivacyModeChanged(bool enabled)
     EndSessionsMatching([](const Session & s) { return s.state != SessionState::kPendingEnd; }, WebRTCEndReasonEnum::kPrivacyMode);
 }
 
-void WebRTCProviderSessionDelegate::OnCommandResult(uint16_t sessionId, CHIP_ERROR err, Protocols::InteractionModel::Status status)
+void DefaultWebRTCTransportProviderDelegate::OnCommandResult(uint16_t sessionId, CHIP_ERROR err,
+                                                             Protocols::InteractionModel::Status status)
 {
     if (err != CHIP_NO_ERROR || status != Protocols::InteractionModel::Status::Success)
     {
         ChipLogError(Camera,
-                     "WebRTCProviderSessionDelegate: outbound command for session %u failed: err=%" CHIP_ERROR_FORMAT
-                     " status=0x%02x",
+                     "WebRTC provider delegate: outbound command for session %u failed: err=%" CHIP_ERROR_FORMAT " status=0x%02x",
                      sessionId, err.Format(), to_underlying(status));
         if (status == Protocols::InteractionModel::Status::NotFound)
         {
@@ -840,7 +849,7 @@ void WebRTCProviderSessionDelegate::OnCommandResult(uint16_t sessionId, CHIP_ERR
     }
 }
 
-void WebRTCProviderSessionDelegate::OnPeerLocalDescription(uint16_t sessionId, webrtc::SdpType type, CharSpan sdp)
+void DefaultWebRTCTransportProviderDelegate::OnPeerLocalDescription(uint16_t sessionId, WebRTC::SdpType type, CharSpan sdp)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
@@ -857,20 +866,19 @@ void WebRTCProviderSessionDelegate::OnPeerLocalDescription(uint16_t sessionId, w
     SendLocalDescription(sessionId, type, sdp);
 }
 
-void WebRTCProviderSessionDelegate::SendLocalDescription(uint16_t sessionId, webrtc::SdpType type, CharSpan sdp)
+void DefaultWebRTCTransportProviderDelegate::SendLocalDescription(uint16_t sessionId, WebRTC::SdpType type, CharSpan sdp)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
 
-    if (session->state == SessionState::kWaitingLocalOffer && type == webrtc::SdpType::kOffer)
+    if (session->state == SessionState::kWaitingLocalOffer && type == WebRTC::SdpType::kOffer)
     {
         session->state                = SessionState::kWaitingRemoteAnswer;
         session->localDescriptionSent = true;
         CHIP_ERROR err = mContext.requestorClient.SendOffer(session->peer, session->originatingEndpointId, sessionId, sdp, this);
         if (err != CHIP_NO_ERROR)
         {
-            ChipLogError(Camera, "WebRTCProviderSessionDelegate: SendOffer(%u) failed: %" CHIP_ERROR_FORMAT, sessionId,
-                         err.Format());
+            ChipLogError(Camera, "WebRTC provider delegate: SendOffer(%u) failed: %" CHIP_ERROR_FORMAT, sessionId, err.Format());
             CleanupSession(sessionId);
             return;
         }
@@ -879,15 +887,14 @@ void WebRTCProviderSessionDelegate::SendLocalDescription(uint16_t sessionId, web
             FlushPendingCandidates(*live);
         }
     }
-    else if (session->state == SessionState::kWaitingLocalAnswer && type == webrtc::SdpType::kAnswer)
+    else if (session->state == SessionState::kWaitingLocalAnswer && type == WebRTC::SdpType::kAnswer)
     {
         session->state                = SessionState::kActive;
         session->localDescriptionSent = true;
         CHIP_ERROR err = mContext.requestorClient.SendAnswer(session->peer, session->originatingEndpointId, sessionId, sdp, this);
         if (err != CHIP_NO_ERROR)
         {
-            ChipLogError(Camera, "WebRTCProviderSessionDelegate: SendAnswer(%u) failed: %" CHIP_ERROR_FORMAT, sessionId,
-                         err.Format());
+            ChipLogError(Camera, "WebRTC provider delegate: SendAnswer(%u) failed: %" CHIP_ERROR_FORMAT, sessionId, err.Format());
             CleanupSession(sessionId);
             return;
         }
@@ -898,88 +905,93 @@ void WebRTCProviderSessionDelegate::SendLocalDescription(uint16_t sessionId, web
     }
 }
 
-void WebRTCProviderSessionDelegate::OnSignalTimerFired(uint16_t sessionId)
+void DefaultWebRTCTransportProviderDelegate::StartDeferredOffer(Session & session)
+{
+    const uint16_t sessionId                  = session.sessionId;
+    std::optional<DeferredOfferParams> params = std::move(session.deferredOfferParams);
+    session.deferredOfferParams.reset();
+
+    std::vector<CharSpan> flatUrls;
+    std::vector<std::pair<size_t, size_t>> urlRanges;
+    std::vector<WebRTC::IceServer> iceServers;
+    std::optional<WebRTC::IceTransportPolicy> policy;
+    std::optional<WebRTC::SFrameConfig> sFrameConfig;
+
+    if (params.has_value())
+    {
+        policy = params->iceTransportPolicy;
+        for (const auto & s : params->iceServers)
+        {
+            const size_t offset = flatUrls.size();
+            for (const auto & u : s.urls)
+            {
+                flatUrls.emplace_back(u.data(), u.size());
+            }
+            urlRanges.emplace_back(offset, flatUrls.size() - offset);
+        }
+        iceServers.reserve(params->iceServers.size());
+        for (size_t i = 0; i < params->iceServers.size(); ++i)
+        {
+            const auto & s = params->iceServers[i];
+            iceServers.push_back(WebRTC::IceServer{
+                .urls       = Span<const CharSpan>(flatUrls.data() + urlRanges[i].first, urlRanges[i].second),
+                .username   = CharSpan(s.username.data(), s.username.size()),
+                .credential = CharSpan(s.credential.data(), s.credential.size()),
+            });
+        }
+        if (params->sFrameCipherSuite.has_value())
+        {
+            sFrameConfig = WebRTC::SFrameConfig{
+                .cipherSuite = *params->sFrameCipherSuite,
+                .baseKey     = ByteSpan(params->sFrameBaseKey.data(), params->sFrameBaseKey.size()),
+                .kid         = ByteSpan(params->sFrameKid.data(), params->sFrameKid.size()),
+            };
+        }
+    }
+
+    WebRTC::PeerConnectionFactory::SessionConfig config{
+        .sessionId          = sessionId,
+        .iceServers         = Span<const WebRTC::IceServer>(iceServers.data(), iceServers.size()),
+        .iceTransportPolicy = policy,
+        .sFrameConfig       = sFrameConfig,
+        .videoStreamIds     = Span<const uint16_t>(session.videoStreams.data(), session.videoStreams.size()),
+        .audioStreamIds     = Span<const uint16_t>(session.audioStreams.data(), session.audioStreams.size()),
+    };
+
+    CHIP_ERROR err = mContext.peerFactory.Create(config, session.events, session.peerConnection);
+    if (err == CHIP_NO_ERROR && session.peerConnection == nullptr)
+    {
+        err = CHIP_ERROR_INTERNAL;
+    }
+    if (err == CHIP_NO_ERROR)
+    {
+        err = AcquireStreams(session.audioStreams, session.videoStreams);
+    }
+    if (err == CHIP_NO_ERROR)
+    {
+        session.streamsAcquired = true;
+        session.state           = SessionState::kWaitingLocalOffer;
+        err                     = session.peerConnection->CreateOffer();
+    }
+    if (err != CHIP_NO_ERROR)
+    {
+        ChipLogError(Camera, "WebRTC provider delegate: deferred offer setup failed for session %u: %" CHIP_ERROR_FORMAT, sessionId,
+                     err.Format());
+        ScopedNodeId peer   = session.peer;
+        EndpointId endpoint = session.originatingEndpointId;
+        CleanupSession(sessionId);
+        LogErrorOnFailure(mContext.requestorClient.SendEnd(peer, endpoint, sessionId, WebRTCEndReasonEnum::kOutOfResources, this));
+    }
+}
+
+void DefaultWebRTCTransportProviderDelegate::OnSignalTimerFired(uint16_t sessionId)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
 
     if (session->state == SessionState::kDeferredOffer)
     {
-        std::optional<DeferredOfferParams> params = std::move(session->deferredOfferParams);
-        session->deferredOfferParams.reset();
-
-        std::vector<CharSpan> flatUrls;
-        std::vector<std::pair<size_t, size_t>> urlRanges;
-        std::vector<webrtc::IceServer> iceServers;
-        std::optional<webrtc::IceTransportPolicy> policy;
-        std::optional<webrtc::SFrameConfig> sFrameConfig;
-
-        if (params.has_value())
-        {
-            policy = params->iceTransportPolicy;
-            for (const auto & s : params->iceServers)
-            {
-                const size_t offset = flatUrls.size();
-                for (const auto & u : s.urls)
-                {
-                    flatUrls.emplace_back(u.data(), u.size());
-                }
-                urlRanges.emplace_back(offset, flatUrls.size() - offset);
-            }
-            iceServers.reserve(params->iceServers.size());
-            for (size_t i = 0; i < params->iceServers.size(); ++i)
-            {
-                const auto & s = params->iceServers[i];
-                iceServers.push_back(webrtc::IceServer{
-                    .urls       = Span<const CharSpan>(flatUrls.data() + urlRanges[i].first, urlRanges[i].second),
-                    .username   = CharSpan(s.username.data(), s.username.size()),
-                    .credential = CharSpan(s.credential.data(), s.credential.size()),
-                });
-            }
-            if (params->sFrameCipherSuite.has_value())
-            {
-                sFrameConfig = webrtc::SFrameConfig{
-                    .cipherSuite = *params->sFrameCipherSuite,
-                    .baseKey     = ByteSpan(params->sFrameBaseKey.data(), params->sFrameBaseKey.size()),
-                    .kid         = ByteSpan(params->sFrameKid.data(), params->sFrameKid.size()),
-                };
-            }
-        }
-
-        webrtc::PeerConnectionFactory::SessionConfig config{
-            .sessionId          = sessionId,
-            .iceServers         = Span<const webrtc::IceServer>(iceServers.data(), iceServers.size()),
-            .iceTransportPolicy = policy,
-            .sFrameConfig       = sFrameConfig,
-            .videoStreamIds     = Span<const uint16_t>(session->videoStreams.data(), session->videoStreams.size()),
-            .audioStreamIds     = Span<const uint16_t>(session->audioStreams.data(), session->audioStreams.size()),
-        };
-
-        CHIP_ERROR err = mContext.peerFactory.Create(config, session->events, session->peerConnection);
-        if (err == CHIP_NO_ERROR && session->peerConnection == nullptr)
-        {
-            err = CHIP_ERROR_INTERNAL;
-        }
-        if (err == CHIP_NO_ERROR)
-        {
-            err = AcquireStreams(session->audioStreams, session->videoStreams);
-        }
-        if (err == CHIP_NO_ERROR)
-        {
-            session->streamsAcquired = true;
-            session->state           = SessionState::kWaitingLocalOffer;
-            err                      = session->peerConnection->CreateOffer();
-        }
-        if (err != CHIP_NO_ERROR)
-        {
-            ChipLogError(Camera, "WebRTCProviderSessionDelegate: deferred offer setup failed for session %u: %" CHIP_ERROR_FORMAT,
-                         sessionId, err.Format());
-            ScopedNodeId peer   = session->peer;
-            EndpointId endpoint = session->originatingEndpointId;
-            CleanupSession(sessionId);
-            LogErrorOnFailure(mContext.requestorClient.SendEnd(peer, endpoint, sessionId, WebRTCEndReasonEnum::kOutOfResources,
-                                                               this));
-        }
+        StartDeferredOffer(*session);
         return;
     }
 
@@ -991,7 +1003,7 @@ void WebRTCProviderSessionDelegate::OnSignalTimerFired(uint16_t sessionId)
     }
 }
 
-void WebRTCProviderSessionDelegate::OnPeerLocalCandidate(uint16_t sessionId, const webrtc::IceCandidate & candidate)
+void DefaultWebRTCTransportProviderDelegate::OnPeerLocalCandidate(uint16_t sessionId, const WebRTC::IceCandidate & candidate)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
@@ -1011,7 +1023,7 @@ void WebRTCProviderSessionDelegate::OnPeerLocalCandidate(uint16_t sessionId, con
     SendSingleCandidate(*session, candidate);
 }
 
-void WebRTCProviderSessionDelegate::OnPeerConnected(uint16_t sessionId)
+void DefaultWebRTCTransportProviderDelegate::OnPeerConnected(uint16_t sessionId)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
@@ -1019,27 +1031,27 @@ void WebRTCProviderSessionDelegate::OnPeerConnected(uint16_t sessionId)
     mContext.timerDelegate.CancelTimer(&session->timeoutTimer);
 }
 
-void WebRTCProviderSessionDelegate::OnPeerClosed(uint16_t sessionId)
+void DefaultWebRTCTransportProviderDelegate::OnPeerClosed(uint16_t sessionId)
 {
     VerifyOrReturn(FindSession(sessionId) != nullptr);
     CleanupSession(sessionId);
 }
 
-void WebRTCProviderSessionDelegate::OnSessionTimeout(uint16_t sessionId)
+void DefaultWebRTCTransportProviderDelegate::OnSessionTimeout(uint16_t sessionId)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
 
-    ChipLogError(Camera, "WebRTCProviderSessionDelegate: connection timeout for session %u", sessionId);
-    const ScopedNodeId peer     = session->peer;
-    const EndpointId endpoint   = session->originatingEndpointId;
-    const WebRTCEndReasonEnum r = (session->state == SessionState::kActive) ? WebRTCEndReasonEnum::kICETimeout
-                                                                           : WebRTCEndReasonEnum::kInviteTimeout;
+    ChipLogError(Camera, "WebRTC provider delegate: connection timeout for session %u", sessionId);
+    const ScopedNodeId peer   = session->peer;
+    const EndpointId endpoint = session->originatingEndpointId;
+    const WebRTCEndReasonEnum r =
+        (session->state == SessionState::kActive) ? WebRTCEndReasonEnum::kICETimeout : WebRTCEndReasonEnum::kInviteTimeout;
     CleanupSession(sessionId);
     LogErrorOnFailure(mContext.requestorClient.SendEnd(peer, endpoint, sessionId, r, this));
 }
 
-void WebRTCProviderSessionDelegate::OnPendingEndTimerFired(uint16_t sessionId)
+void DefaultWebRTCTransportProviderDelegate::OnPendingEndTimerFired(uint16_t sessionId)
 {
     Session * session = FindSession(sessionId);
     VerifyOrReturn(session != nullptr);
@@ -1052,7 +1064,7 @@ void WebRTCProviderSessionDelegate::OnPendingEndTimerFired(uint16_t sessionId)
     LogErrorOnFailure(mContext.requestorClient.SendEnd(peer, endpoint, sessionId, reason, this));
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::FlushPendingRemoteCandidates(Session & session)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::FlushPendingRemoteCandidates(Session & session)
 {
     if (session.pendingRemoteCandidates.empty() || session.peerConnection == nullptr)
     {
@@ -1064,11 +1076,10 @@ CHIP_ERROR WebRTCProviderSessionDelegate::FlushPendingRemoteCandidates(Session &
 
     for (const auto & buffered : pending)
     {
-        webrtc::IceCandidate ice{
-            .candidate     = CharSpan(buffered.candidate.data(), buffered.candidate.size()),
-            .sdpMid        = buffered.sdpMid.has_value()
-                ? std::make_optional(CharSpan(buffered.sdpMid->data(), buffered.sdpMid->size()))
-                : std::nullopt,
+        WebRTC::IceCandidate ice{
+            .candidate = CharSpan(buffered.candidate.data(), buffered.candidate.size()),
+            .sdpMid = buffered.sdpMid.has_value() ? std::make_optional(CharSpan(buffered.sdpMid->data(), buffered.sdpMid->size()))
+                                                  : std::nullopt,
             .sdpMLineIndex = buffered.sdpMLineIndex,
         };
         ReturnErrorOnFailure(session.peerConnection->AddRemoteCandidate(ice));
@@ -1076,7 +1087,7 @@ CHIP_ERROR WebRTCProviderSessionDelegate::FlushPendingRemoteCandidates(Session &
     return CHIP_NO_ERROR;
 }
 
-void WebRTCProviderSessionDelegate::FlushPendingCandidates(Session & session)
+void DefaultWebRTCTransportProviderDelegate::FlushPendingCandidates(Session & session)
 {
     if (session.pendingLocalCandidates.empty())
     {
@@ -1113,7 +1124,7 @@ void WebRTCProviderSessionDelegate::FlushPendingCandidates(Session & session)
     session.pendingLocalCandidates.clear();
 }
 
-void WebRTCProviderSessionDelegate::SendSingleCandidate(const Session & session, const webrtc::IceCandidate & candidate)
+void DefaultWebRTCTransportProviderDelegate::SendSingleCandidate(const Session & session, const WebRTC::IceCandidate & candidate)
 {
     ICECandidateStruct wireCandidate;
     wireCandidate.candidate = candidate.candidate;
@@ -1139,7 +1150,7 @@ void WebRTCProviderSessionDelegate::SendSingleCandidate(const Session & session,
 }
 
 template <typename Predicate>
-void WebRTCProviderSessionDelegate::EndSessionsMatching(Predicate && predicate, WebRTCEndReasonEnum reason)
+void DefaultWebRTCTransportProviderDelegate::EndSessionsMatching(Predicate && predicate, WebRTCEndReasonEnum reason)
 {
     struct Target
     {
@@ -1164,7 +1175,7 @@ void WebRTCProviderSessionDelegate::EndSessionsMatching(Predicate && predicate, 
     }
 }
 
-void WebRTCProviderSessionDelegate::CleanupSession(uint16_t sessionId)
+void DefaultWebRTCTransportProviderDelegate::CleanupSession(uint16_t sessionId)
 {
     auto it = mSessions.find(sessionId);
     if (it == mSessions.end())
@@ -1198,8 +1209,8 @@ void WebRTCProviderSessionDelegate::CleanupSession(uint16_t sessionId)
     }
 }
 
-CHIP_ERROR WebRTCProviderSessionDelegate::AcquireStreams(const std::vector<uint16_t> & audioStreams,
-                                                         const std::vector<uint16_t> & videoStreams)
+CHIP_ERROR DefaultWebRTCTransportProviderDelegate::AcquireStreams(const std::vector<uint16_t> & audioStreams,
+                                                                  const std::vector<uint16_t> & videoStreams)
 {
     VerifyOrReturnError(mContext.avsmCluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
 
@@ -1242,8 +1253,8 @@ CHIP_ERROR WebRTCProviderSessionDelegate::AcquireStreams(const std::vector<uint1
     return CHIP_NO_ERROR;
 }
 
-void WebRTCProviderSessionDelegate::ReleaseStreams(const std::vector<uint16_t> & audioStreams,
-                                                   const std::vector<uint16_t> & videoStreams)
+void DefaultWebRTCTransportProviderDelegate::ReleaseStreams(const std::vector<uint16_t> & audioStreams,
+                                                            const std::vector<uint16_t> & videoStreams)
 {
     VerifyOrReturn(mContext.avsmCluster != nullptr);
 

@@ -16,9 +16,9 @@
  *    limitations under the License.
  */
 
-#include "Esp32MediaControl.h"
+#include "CoreS3MediaController.h"
 
-#include <clusters/CameraAvStreamManagement/AttributeIds.h>
+#include <app/StatusResponse.h>
 #include <lib/support/CodeUtils.h>
 #include <lib/support/logging/CHIPLogging.h>
 
@@ -67,6 +67,8 @@ constexpr uint8_t kMaxJpegQuality      = 95;
 constexpr uint32_t kMinVideoBitrateBps = 32000;
 constexpr uint8_t kMaxH264Gop          = 250;
 constexpr suseconds_t kDqbufTimeoutUs  = 500000;
+// Match CameraAVStreamManagementCluster's large-payload SDU snapshot headroom.
+constexpr size_t kMaxSnapshotPayloadBytes = kMaxLargeSecureSduLengthBytes - 100;
 
 struct V4l2DeviceSession
 {
@@ -109,7 +111,7 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
     int fd = open(devicePath, O_RDONLY);
     if (fd < 0)
     {
-        ChipLogError(Camera, "Esp32MediaControl: open(%s) failed: errno=%d", devicePath, errno);
+        ChipLogError(Camera, "CoreS3MediaController: open(%s) failed: errno=%d", devicePath, errno);
         return CHIP_ERROR_INTERNAL;
     }
     session.fd = fd;
@@ -120,17 +122,17 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
     dqbufTimeout.tv_usec        = kDqbufTimeoutUs;
     if (ioctl(fd, VIDIOC_S_DQBUF_TIMEOUT, &dqbufTimeout) != 0)
     {
-        ChipLogError(Camera, "Esp32MediaControl: VIDIOC_S_DQBUF_TIMEOUT failed: errno=%d", errno);
+        ChipLogError(Camera, "CoreS3MediaController: VIDIOC_S_DQBUF_TIMEOUT failed: errno=%d", errno);
     }
 
     struct v4l2_format fmt  = {};
     fmt.type                = V4L2_BUF_TYPE_VIDEO_CAPTURE;
-    fmt.fmt.pix.width       = Esp32MediaControl::kVideoWidth;
-    fmt.fmt.pix.height      = Esp32MediaControl::kVideoHeight;
+    fmt.fmt.pix.width       = CoreS3MediaController::kVideoWidth;
+    fmt.fmt.pix.height      = CoreS3MediaController::kVideoHeight;
     fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
     if (ioctl(fd, VIDIOC_S_FMT, &fmt) != 0)
     {
-        ChipLogError(Camera, "Esp32MediaControl: VIDIOC_S_FMT failed: errno=%d", errno);
+        ChipLogError(Camera, "CoreS3MediaController: VIDIOC_S_FMT failed: errno=%d", errno);
         session.Close();
         return CHIP_ERROR_INTERNAL;
     }
@@ -141,7 +143,7 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
     req.memory                     = V4L2_MEMORY_MMAP;
     if (ioctl(fd, VIDIOC_REQBUFS, &req) != 0 || req.count == 0)
     {
-        ChipLogError(Camera, "Esp32MediaControl: VIDIOC_REQBUFS failed: errno=%d", errno);
+        ChipLogError(Camera, "CoreS3MediaController: VIDIOC_REQBUFS failed: errno=%d", errno);
         session.Close();
         return CHIP_ERROR_INTERNAL;
     }
@@ -157,7 +159,8 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
         buf.index              = i;
         if (ioctl(fd, VIDIOC_QUERYBUF, &buf) != 0)
         {
-            ChipLogError(Camera, "Esp32MediaControl: VIDIOC_QUERYBUF(%lu) failed: errno=%d", static_cast<unsigned long>(i), errno);
+            ChipLogError(Camera, "CoreS3MediaController: VIDIOC_QUERYBUF(%lu) failed: errno=%d", static_cast<unsigned long>(i),
+                         errno);
             session.Close();
             return CHIP_ERROR_INTERNAL;
         }
@@ -165,7 +168,7 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
         void * mapped = mmap(nullptr, buf.length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, buf.m.offset);
         if (mapped == MAP_FAILED)
         {
-            ChipLogError(Camera, "Esp32MediaControl: mmap(%lu) failed: errno=%d", static_cast<unsigned long>(i), errno);
+            ChipLogError(Camera, "CoreS3MediaController: mmap(%lu) failed: errno=%d", static_cast<unsigned long>(i), errno);
             session.Close();
             return CHIP_ERROR_NO_MEMORY;
         }
@@ -174,7 +177,7 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
 
         if (ioctl(fd, VIDIOC_QBUF, &buf) != 0)
         {
-            ChipLogError(Camera, "Esp32MediaControl: VIDIOC_QBUF(%lu) failed: errno=%d", static_cast<unsigned long>(i), errno);
+            ChipLogError(Camera, "CoreS3MediaController: VIDIOC_QBUF(%lu) failed: errno=%d", static_cast<unsigned long>(i), errno);
             session.Close();
             return CHIP_ERROR_INTERNAL;
         }
@@ -183,7 +186,7 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
     int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     if (ioctl(fd, VIDIOC_STREAMON, &type) != 0)
     {
-        ChipLogError(Camera, "Esp32MediaControl: VIDIOC_STREAMON failed: errno=%d", errno);
+        ChipLogError(Camera, "CoreS3MediaController: VIDIOC_STREAMON failed: errno=%d", errno);
         session.Close();
         return CHIP_ERROR_INTERNAL;
     }
@@ -202,7 +205,7 @@ const char * GetCameraDevicePath()
 
 } // namespace
 
-Esp32MediaControl::~Esp32MediaControl()
+CoreS3MediaController::~CoreS3MediaController()
 {
     std::lock_guard<std::mutex> lock(mStreamMutex);
     mActiveVideoStreams.clear();
@@ -219,22 +222,10 @@ Esp32MediaControl::~Esp32MediaControl()
     }
 }
 
-void Esp32MediaControl::SetAvsmCluster(CameraAVStreamManagementCluster * cluster)
+void CoreS3MediaController::OnPrivacyModeChanged(const PrivacyState & privacy)
 {
-    mAvsmCluster = cluster;
-    RefreshPrivacyState();
-}
-
-void Esp32MediaControl::RefreshPrivacyState()
-{
-    if (mAvsmCluster == nullptr)
-    {
-        mPrivacyBlocked.store(false, std::memory_order_release);
-        return;
-    }
-
-    bool blocked = mAvsmCluster->GetHardPrivacyModeOn() || mAvsmCluster->GetSoftLivestreamPrivacyModeEnabled();
-    bool prev    = mPrivacyBlocked.exchange(blocked, std::memory_order_acq_rel);
+    const bool blocked = privacy.hardPrivacyModeOn || privacy.softLivestreamPrivacyModeEnabled;
+    const bool prev    = mPrivacyBlocked.exchange(blocked, std::memory_order_acq_rel);
     if (blocked)
     {
         std::lock_guard<std::mutex> cacheLock(mFrameCacheMutex);
@@ -248,7 +239,12 @@ void Esp32MediaControl::RefreshPrivacyState()
     }
 }
 
-void Esp32MediaControl::AddVideoSink(VideoFrameSink * sink)
+std::optional<uint16_t> CoreS3MediaController::GetActiveVideoFrameRate() const
+{
+    return mCurrentFrameRate.load(std::memory_order_acquire);
+}
+
+void CoreS3MediaController::AddVideoSink(Esp32VideoFrameSink * sink)
 {
     VerifyOrReturn(sink != nullptr);
     std::lock_guard<std::mutex> lock(mSinksMutex);
@@ -259,28 +255,28 @@ void Esp32MediaControl::AddVideoSink(VideoFrameSink * sink)
     RequestKeyframe();
 }
 
-void Esp32MediaControl::RemoveVideoSink(VideoFrameSink * sink)
+void CoreS3MediaController::RemoveVideoSink(Esp32VideoFrameSink * sink)
 {
     VerifyOrReturn(sink != nullptr);
     std::lock_guard<std::mutex> lock(mSinksMutex);
     mSinks.erase(std::remove(mSinks.begin(), mSinks.end(), sink), mSinks.end());
 }
 
-void Esp32MediaControl::RequestKeyframe()
+void CoreS3MediaController::RequestKeyframe()
 {
     mKeyframeRequested.store(true, std::memory_order_release);
 }
 
-void Esp32MediaControl::DispatchVideoFrame(uint32_t ptsMs, const uint8_t * data, size_t size, bool isKeyframe)
+void CoreS3MediaController::DispatchVideoFrame(uint32_t ptsMs, const uint8_t * data, size_t size, bool isKeyframe)
 {
     std::lock_guard<std::mutex> lock(mSinksMutex);
-    for (VideoFrameSink * sink : mSinks)
+    for (Esp32VideoFrameSink * sink : mSinks)
     {
         sink->OnVideoFrame(ptsMs, data, size, isKeyframe);
     }
 }
 
-uint8_t Esp32MediaControl::ResolveSnapshotQuality(std::optional<uint16_t> streamId)
+uint8_t CoreS3MediaController::ResolveSnapshotQuality(std::optional<uint16_t> streamId)
 {
     if (streamId.has_value())
     {
@@ -296,7 +292,7 @@ uint8_t Esp32MediaControl::ResolveSnapshotQuality(std::optional<uint16_t> stream
     return CONFIG_ALL_DEVICES_CAMERA_JPEG_QUALITY;
 }
 
-CHIP_ERROR Esp32MediaControl::EnsureCameraBspStartedLocked()
+CHIP_ERROR CoreS3MediaController::EnsureCameraBspStartedLocked()
 {
     if (mCameraBspStarted)
     {
@@ -308,7 +304,7 @@ CHIP_ERROR Esp32MediaControl::EnsureCameraBspStartedLocked()
     esp_err_t err           = bsp_camera_start(&camCfg);
     if (err != ESP_OK)
     {
-        ChipLogError(Camera, "Esp32MediaControl: bsp_camera_start failed: %d", static_cast<int>(err));
+        ChipLogError(Camera, "CoreS3MediaController: bsp_camera_start failed: %d", static_cast<int>(err));
         return CHIP_ERROR_INTERNAL;
     }
     mCameraBspStarted = true;
@@ -318,7 +314,7 @@ CHIP_ERROR Esp32MediaControl::EnsureCameraBspStartedLocked()
 #endif
 }
 
-CHIP_ERROR Esp32MediaControl::StartVideoStream(const VideoStreamStruct & stream)
+CHIP_ERROR CoreS3MediaController::StartVideoStream(const VideoStreamStruct & stream)
 {
     std::lock_guard<std::mutex> lock(mStreamMutex);
 
@@ -362,18 +358,15 @@ CHIP_ERROR Esp32MediaControl::StartVideoStream(const VideoStreamStruct & stream)
     }
 
     mActiveVideoFps.store(targetFps, std::memory_order_release);
-    if (mAvsmCluster != nullptr)
-    {
-        LogErrorOnFailure(mAvsmCluster->SetCurrentFrameRate(targetFps));
-    }
+    mCurrentFrameRate.store(targetFps, std::memory_order_release);
 
     RequestKeyframe();
-    ChipLogProgress(Camera, "Esp32MediaControl: Started video stream %u (%u fps, %lu bps, gop %u)", stream.videoStreamID,
+    ChipLogProgress(Camera, "CoreS3MediaController: Started video stream %u (%u fps, %lu bps, gop %u)", stream.videoStreamID,
                     targetFps, static_cast<unsigned long>(targetRate), normalGop);
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR Esp32MediaControl::StopVideoStream(uint16_t streamId)
+CHIP_ERROR CoreS3MediaController::StopVideoStream(uint16_t streamId)
 {
     std::lock_guard<std::mutex> lock(mStreamMutex);
 
@@ -383,27 +376,24 @@ CHIP_ERROR Esp32MediaControl::StopVideoStream(uint16_t streamId)
     {
         StopCaptureTaskLocked();
         mActiveVideoFps.store(kTargetFps, std::memory_order_release);
-        if (mAvsmCluster != nullptr)
-        {
-            LogErrorOnFailure(mAvsmCluster->SetCurrentFrameRate(0));
-        }
+        mCurrentFrameRate.store(0, std::memory_order_release);
     }
 
-    ChipLogProgress(Camera, "Esp32MediaControl: Stopped video stream %u", streamId);
+    ChipLogProgress(Camera, "CoreS3MediaController: Stopped video stream %u", streamId);
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR Esp32MediaControl::StartAudioStream(const AudioStreamStruct & stream)
+CHIP_ERROR CoreS3MediaController::StartAudioStream(const AudioStreamStruct & stream)
 {
     return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
 }
 
-CHIP_ERROR Esp32MediaControl::StopAudioStream(uint16_t streamId)
+CHIP_ERROR CoreS3MediaController::StopAudioStream(uint16_t streamId)
 {
     return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
 }
 
-CHIP_ERROR Esp32MediaControl::StartSnapshotStream(const SnapshotStreamStruct & stream)
+CHIP_ERROR CoreS3MediaController::StartSnapshotStream(const SnapshotStreamStruct & stream)
 {
     std::lock_guard<std::mutex> lock(mStreamMutex);
     const uint8_t quality = std::clamp<uint8_t>(stream.quality, kMinJpegQuality, kMaxJpegQuality);
@@ -419,25 +409,16 @@ CHIP_ERROR Esp32MediaControl::StartSnapshotStream(const SnapshotStreamStruct & s
     return CHIP_NO_ERROR;
 }
 
-CHIP_ERROR Esp32MediaControl::StopSnapshotStream(uint16_t streamId)
+CHIP_ERROR CoreS3MediaController::StopSnapshotStream(uint16_t streamId)
 {
     std::lock_guard<std::mutex> lock(mStreamMutex);
-    mActiveSnapshotStreams.erase(
-        std::remove_if(mActiveSnapshotStreams.begin(), mActiveSnapshotStreams.end(),
-                       [streamId](const ActiveSnapshotStream & s) { return s.id == streamId; }),
-        mActiveSnapshotStreams.end());
+    mActiveSnapshotStreams.erase(std::remove_if(mActiveSnapshotStreams.begin(), mActiveSnapshotStreams.end(),
+                                                [streamId](const ActiveSnapshotStream & s) { return s.id == streamId; }),
+                                 mActiveSnapshotStreams.end());
     return CHIP_NO_ERROR;
 }
 
-void Esp32MediaControl::OnAttributeChanged(AttributeId attributeId)
-{
-    if (attributeId == Attributes::HardPrivacyModeOn::Id || attributeId == Attributes::SoftLivestreamPrivacyModeEnabled::Id)
-    {
-        RefreshPrivacyState();
-    }
-}
-
-CHIP_ERROR Esp32MediaControl::EnsureCaptureStartedLocked()
+CHIP_ERROR CoreS3MediaController::EnsureCaptureStartedLocked()
 {
     if (mCaptureTaskHandle != nullptr)
     {
@@ -493,7 +474,7 @@ CHIP_ERROR Esp32MediaControl::EnsureCaptureStartedLocked()
     return CHIP_NO_ERROR;
 }
 
-void Esp32MediaControl::StopCaptureTaskLocked()
+void CoreS3MediaController::StopCaptureTaskLocked()
 {
     if (mCaptureTaskHandle != nullptr)
     {
@@ -544,12 +525,12 @@ void Esp32MediaControl::StopCaptureTaskLocked()
     mFrameCacheCv.notify_all();
 }
 
-void Esp32MediaControl::CaptureTaskEntry(void * arg)
+void CoreS3MediaController::CaptureTaskEntry(void * arg)
 {
-    static_cast<Esp32MediaControl *>(arg)->RunCaptureLoop();
+    static_cast<CoreS3MediaController *>(arg)->RunCaptureLoop();
 }
 
-void Esp32MediaControl::RunCaptureLoop()
+void CoreS3MediaController::RunCaptureLoop()
 {
     V4l2DeviceSession v4l2;
     esp_h264_enc_handle_t encoder      = nullptr;
@@ -592,7 +573,7 @@ void Esp32MediaControl::RunCaptureLoop()
     encodedBuf = static_cast<uint8_t *>(esp_h264_aligned_malloc(16, 1, kYuyvFrameBytes, &encodedBufSize, ESP_H264_MEM_SPIRAM));
     if (rawYuyvBuf == nullptr || encodedBuf == nullptr)
     {
-        ChipLogError(Camera, "Esp32MediaControl: Failed to allocate PSRAM video buffers");
+        ChipLogError(Camera, "CoreS3MediaController: Failed to allocate PSRAM video buffers");
         failInitAndPark(CHIP_ERROR_NO_MEMORY);
         return;
     }
@@ -616,7 +597,7 @@ void Esp32MediaControl::RunCaptureLoop()
     if (esp_h264_enc_sw_new(&encCfg, &encoder) != ESP_H264_ERR_OK ||
         esp_h264_enc_sw_get_param_hd(encoder, &prm) != ESP_H264_ERR_OK || esp_h264_enc_open(encoder) != ESP_H264_ERR_OK)
     {
-        ChipLogError(Camera, "Esp32MediaControl: Failed to open H.264 SW encoder");
+        ChipLogError(Camera, "CoreS3MediaController: Failed to open H.264 SW encoder");
         failInitAndPark(CHIP_ERROR_INTERNAL);
         return;
     }
@@ -656,8 +637,7 @@ void Esp32MediaControl::RunCaptureLoop()
         const bool privacyBlocked = mPrivacyBlocked.load(std::memory_order_acquire);
         const int64_t nowUs       = esp_timer_get_time();
         const bool shouldEncode   = frameOk && !privacyBlocked && (nowUs >= nextEncodeUs);
-        const bool needCache =
-            frameOk && !privacyBlocked &&
+        const bool needCache      = frameOk && !privacyBlocked &&
             (!mLatestYuyvValidAtomic.load(std::memory_order_acquire) || mSnapshotWaiters.load(std::memory_order_acquire) > 0);
 
         if (shouldEncode || needCache)
@@ -748,7 +728,7 @@ void Esp32MediaControl::RunCaptureLoop()
         }
         else
         {
-            ChipLogError(Camera, "Esp32MediaControl: H.264 encode failed: %d", static_cast<int>(encErr));
+            ChipLogError(Camera, "CoreS3MediaController: H.264 encode failed: %d", static_cast<int>(encErr));
         }
 
         // Yield one tick when SW encoding falls behind target FPS so Core 1 IDLE does not starve.
@@ -767,7 +747,7 @@ void Esp32MediaControl::RunCaptureLoop()
     vTaskSuspend(nullptr);
 }
 
-CHIP_ERROR Esp32MediaControl::CaptureSingleYuyvFrame(uint8_t * destBuf, size_t destSize)
+CHIP_ERROR CoreS3MediaController::CaptureSingleYuyvFrame(uint8_t * destBuf, size_t destSize)
 {
     VerifyOrReturnError(destBuf != nullptr && destSize >= kYuyvFrameBytes, CHIP_ERROR_INVALID_ARGUMENT);
 
@@ -833,8 +813,8 @@ CHIP_ERROR Esp32MediaControl::CaptureSingleYuyvFrame(uint8_t * destBuf, size_t d
     return captured ? CHIP_NO_ERROR : CHIP_ERROR_INTERNAL;
 }
 
-CHIP_ERROR Esp32MediaControl::CaptureSnapshot(std::optional<uint16_t> streamId, const VideoResolutionStruct & resolution,
-                                              ImageSnapshot & outSnapshot)
+CHIP_ERROR CoreS3MediaController::CaptureSnapshot(std::optional<uint16_t> streamId, const VideoResolutionStruct & resolution,
+                                                  ImageSnapshot & outSnapshot)
 {
     if (mPrivacyBlocked.load(std::memory_order_acquire))
     {
@@ -875,7 +855,7 @@ CHIP_ERROR Esp32MediaControl::CaptureSnapshot(std::optional<uint16_t> streamId, 
     {
         jpegStatus = jpeg_enc_process(enc, alignedYuyv, static_cast<int>(kYuyvFrameBytes), jpegOut, static_cast<int>(kOutBufSize),
                                       &jpegBytes);
-        if (jpegStatus == JPEG_ERR_OK && static_cast<size_t>(jpegBytes) > kMaxSnapshotImageSize &&
+        if (jpegStatus == JPEG_ERR_OK && static_cast<size_t>(jpegBytes) > kMaxSnapshotPayloadBytes &&
             cfg.quality > kFallbackJpegQuality)
         {
             if (jpeg_enc_set_quality(enc, kFallbackJpegQuality) == JPEG_ERR_OK)
@@ -891,7 +871,8 @@ CHIP_ERROR Esp32MediaControl::CaptureSnapshot(std::optional<uint16_t> streamId, 
 
     if (jpegStatus != JPEG_ERR_OK || jpegBytes <= 0)
     {
-        ChipLogError(Camera, "Esp32MediaControl: JPEG encode failed: status=%d bytes=%d", static_cast<int>(jpegStatus), jpegBytes);
+        ChipLogError(Camera, "CoreS3MediaController: JPEG encode failed: status=%d bytes=%d", static_cast<int>(jpegStatus),
+                     jpegBytes);
         heap_caps_free(jpegOut);
         return CHIP_ERROR_INTERNAL;
     }
@@ -901,7 +882,7 @@ CHIP_ERROR Esp32MediaControl::CaptureSnapshot(std::optional<uint16_t> streamId, 
     outSnapshot.imageCodec = ImageCodecEnum::kJpeg;
     heap_caps_free(jpegOut);
 
-    ChipLogProgress(Camera, "Esp32MediaControl: Captured JPEG snapshot (%d bytes, q=%u)", jpegBytes, cfg.quality);
+    ChipLogProgress(Camera, "CoreS3MediaController: Captured JPEG snapshot (%d bytes, q=%u)", jpegBytes, cfg.quality);
     return CHIP_NO_ERROR;
 }
 

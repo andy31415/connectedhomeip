@@ -18,9 +18,12 @@
 #pragma once
 
 #include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementCluster.h>
+#include <app/clusters/camera-av-stream-management-server/CameraMediaController.h>
+#include <app/clusters/camera-av-stream-management-server/DefaultCameraAVStreamManagementDelegate.h>
 #include <device/api/SingleEndpoint.h>
 #include <lib/support/BitFlags.h>
 
+#include <optional>
 #include <vector>
 
 namespace chip {
@@ -31,13 +34,21 @@ namespace app {
  *
  * Registers the mandatory Camera AV Stream Management server cluster configured
  * for snapshot-only operation (Feature::kSnapshot enabled; Video and Audio
- * disallowed per specification). Optional clusters may be added by subclasses
- * via RegisterAdditionalClusters() / UnregisterAdditionalClusters().
+ * disallowed per specification).
+ *
+ * Most snapshot cameras construct with SnapshotCamera::Context, which owns and
+ * wires DefaultCameraAVStreamManagementDelegate automatically. Callers needing a
+ * custom delegate may use SnapshotCamera::DelegateContext instead.
  */
 class SnapshotCamera : public SingleEndpoint
 {
 public:
     struct Context
+    {
+        Clusters::CameraAvStreamManagement::CameraMediaController & mediaController;
+    };
+
+    struct DelegateContext
     {
         Clusters::CameraAvStreamManagement::CameraAVStreamManagementDelegate & avsmDelegate;
     };
@@ -53,9 +64,14 @@ public:
         std::vector<Clusters::Globals::StreamUsageEnum> supportedStreamUsages;
         std::vector<Clusters::Globals::StreamUsageEnum> streamUsagePriorities;
         Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster::DefaultAttributeValues defaultAttributeValues = {};
+
+        // Snapshot stream capability templates used by DefaultCameraAVStreamManagementDelegate
+        // when constructed with SnapshotCamera::Context (ignored for DelegateContext).
+        std::vector<Clusters::CameraAvStreamManagement::SnapshotStreamStruct> availableSnapshotStreams;
     };
 
     SnapshotCamera(const Context & context, const Config & config);
+    SnapshotCamera(const DelegateContext & context, const Config & config);
     ~SnapshotCamera() override = default;
 
     CHIP_ERROR Register(chip::EndpointId endpoint, CodeDrivenDataModelProvider & provider,
@@ -73,9 +89,12 @@ protected:
     virtual void UnregisterAdditionalClusters(CodeDrivenDataModelProvider & provider) {}
 
 private:
-    Context mContext;
+    Clusters::CameraAvStreamManagement::CameraMediaController * mMediaController               = nullptr;
+    Clusters::CameraAvStreamManagement::CameraAVStreamManagementDelegate * mCustomAvsmDelegate = nullptr;
     const Config mConfig;
 
+    // Default delegate outlives the cluster that references it (destroyed in reverse declaration order).
+    std::optional<Clusters::CameraAvStreamManagement::DefaultCameraAVStreamManagementDelegate> mDefaultAvsmDelegate;
     LazyRegisteredServerCluster<Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster> mCameraAVStreamMgmtCluster;
 };
 

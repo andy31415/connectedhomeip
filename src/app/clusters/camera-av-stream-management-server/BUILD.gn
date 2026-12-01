@@ -15,7 +15,7 @@ import("//build_overrides/build.gni")
 import("//build_overrides/chip.gni")
 
 source_set("types") {
-  sources = [ "Types.h" ]
+  sources = [ "CameraAVStreamManagementTypes.h" ]
 
   public_deps = [
     "${chip_root}/zzz_generated/app-common/clusters/CameraAvStreamManagement",
@@ -48,8 +48,8 @@ source_set("camera-av-stream-management-server") {
   ]
 }
 
-source_set("media-control") {
-  sources = [ "MediaControl.h" ]
+source_set("media-controller") {
+  sources = [ "CameraMediaController.h" ]
 
   cflags = [ "-Wconversion" ]
 
@@ -59,10 +59,10 @@ source_set("media-control") {
   ]
 }
 
-source_set("stream-allocator") {
+source_set("default-delegate") {
   sources = [
-    "StreamAllocator.cpp",
-    "StreamAllocator.h",
+    "DefaultCameraAVStreamManagementDelegate.cpp",
+    "DefaultCameraAVStreamManagementDelegate.h",
   ]
 
   cflags = [ "-Wconversion" ]
@@ -74,7 +74,7 @@ source_set("stream-allocator") {
 
   public_deps = [
     ":camera-av-stream-management-server",
-    ":media-control",
+    ":media-controller",
     ":privacy-observer",
     "${chip_root}/src/lib/core",
     "${chip_root}/src/protocols/interaction_model",

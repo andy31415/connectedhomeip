@@ -32,8 +32,43 @@ constexpr ClusterId kMandatoryClientClusters[] = { WebRTCTransportRequestor::Id 
 } // namespace
 
 Camera::Camera(const Context & context, const Config & config) :
-    SingleEndpoint(Span<const DataModel::DeviceTypeEntry>(&Device::Type::kCamera, 1)), mContext(context), mConfig(config)
+    SingleEndpoint(Span<const DataModel::DeviceTypeEntry>(&Device::Type::kCamera, 1)), mFabricTable(context.fabricTable),
+    mMediaPipelineConfig(MediaPipelineConfig{
+        .mediaController          = &context.mediaController,
+        .peerConnectionFactory    = &context.peerConnectionFactory,
+        .caseSessionManager       = &context.caseSessionManager,
+        .timerDelegate            = &context.timerDelegate,
+        .isUtcTimeNull            = context.isUtcTimeNull,
+        .maxConcurrentSessions    = context.maxConcurrentSessions,
+        .connectionTimeoutSeconds = context.connectionTimeoutSeconds,
+        .deferredOffer            = context.deferredOffer,
+    }),
+    mConfig(config)
 {}
+
+Camera::Camera(const DelegateContext & context, const Config & config) :
+    SingleEndpoint(Span<const DataModel::DeviceTypeEntry>(&Device::Type::kCamera, 1)), mFabricTable(context.fabricTable),
+    mCustomAvsmDelegate(&context.avsmDelegate), mCustomWebrtcDelegate(&context.webrtcDelegate), mConfig(config)
+{}
+
+Camera::~Camera()
+{
+    DetachDefaultDelegates();
+}
+
+void Camera::DetachDefaultDelegates()
+{
+    if (mDefaultAvsmDelegate.has_value())
+    {
+        mDefaultAvsmDelegate->SetPrivacyObserver(nullptr);
+    }
+    if (mDefaultWebRTCDelegate.has_value())
+    {
+        mDefaultWebRTCDelegate->Shutdown();
+        mDefaultWebRTCDelegate->SetWebRTCTransportProvider(nullptr);
+        mDefaultWebRTCDelegate->SetAvsmCluster(nullptr);
+    }
+}
 
 CHIP_ERROR Camera::Register(chip::EndpointId endpoint, CodeDrivenDataModelProvider & provider, EndpointComposition composition)
 {
@@ -48,8 +83,37 @@ CHIP_ERROR Camera::Register(chip::EndpointId endpoint, CodeDrivenDataModelProvid
 
     ReturnErrorOnFailure(RegisterDescriptor(endpoint, provider, composition));
 
+    CameraAVStreamManagementDelegate * avsmDelegate    = mCustomAvsmDelegate;
+    WebRTCTransportProvider::Delegate * webrtcDelegate = mCustomWebrtcDelegate;
+
+    if (mMediaPipelineConfig.has_value())
+    {
+        mRequestorClient.emplace(*mMediaPipelineConfig->caseSessionManager);
+        mDefaultAvsmDelegate.emplace(*mMediaPipelineConfig->mediaController,
+                                     DefaultCameraAVStreamManagementDelegate::Config{
+                                         .availableVideoStreams    = mConfig.availableVideoStreams,
+                                         .availableAudioStreams    = mConfig.availableAudioStreams,
+                                         .availableSnapshotStreams = mConfig.availableSnapshotStreams,
+                                     });
+        mDefaultWebRTCDelegate.emplace(WebRTCTransportProvider::DefaultWebRTCTransportProviderDelegate::Context{
+            .peerFactory              = *mMediaPipelineConfig->peerConnectionFactory,
+            .requestorClient          = *mRequestorClient,
+            .timerDelegate            = *mMediaPipelineConfig->timerDelegate,
+            .avsmCluster              = nullptr,
+            .isUtcTimeNull            = mMediaPipelineConfig->isUtcTimeNull,
+            .maxConcurrentSessions    = mMediaPipelineConfig->maxConcurrentSessions,
+            .connectionTimeoutSeconds = mMediaPipelineConfig->connectionTimeoutSeconds,
+            .deferredOffer            = mMediaPipelineConfig->deferredOffer,
+        });
+
+        avsmDelegate   = &*mDefaultAvsmDelegate;
+        webrtcDelegate = &*mDefaultWebRTCDelegate;
+    }
+
+    VerifyOrReturnError(avsmDelegate != nullptr && webrtcDelegate != nullptr, CHIP_ERROR_INCORRECT_STATE);
+
     mCameraAVStreamMgmtCluster.Create(CameraAVStreamManagementCluster::InitArguments{
-        .delegate                     = mContext.avsmDelegate,
+        .delegate                     = *avsmDelegate,
         .endpointId                   = endpoint,
         .features                     = mConfig.features,
         .optionalAttrs                = mConfig.optionalAttrs,
@@ -69,9 +133,17 @@ CHIP_ERROR Camera::Register(chip::EndpointId endpoint, CodeDrivenDataModelProvid
         .streamUsagePriorities        = mConfig.streamUsagePriorities,
         .defaultAttributeValues       = mConfig.defaultAttributeValues,
     });
-    ReturnErrorOnFailure(provider.AddCluster(mCameraAVStreamMgmtCluster.Registration()));
+    mWebRTCProviderCluster.Create(endpoint, *webrtcDelegate, mFabricTable);
 
-    mWebRTCProviderCluster.Create(endpoint, mContext.webrtcDelegate, mContext.fabricTable);
+    // Wire cross-cluster links before AddCluster() so Startup() sees valid pointers if provider is already running.
+    if (mDefaultWebRTCDelegate.has_value() && mDefaultAvsmDelegate.has_value())
+    {
+        mDefaultWebRTCDelegate->SetAvsmCluster(&mCameraAVStreamMgmtCluster.Cluster());
+        mDefaultWebRTCDelegate->SetWebRTCTransportProvider(&mWebRTCProviderCluster.Cluster());
+        mDefaultAvsmDelegate->SetPrivacyObserver(&*mDefaultWebRTCDelegate);
+    }
+
+    ReturnErrorOnFailure(provider.AddCluster(mCameraAVStreamMgmtCluster.Registration()));
     ReturnErrorOnFailure(provider.AddCluster(mWebRTCProviderCluster.Registration()));
 
     ReturnErrorOnFailure(RegisterAdditionalClusters(endpoint, provider));
@@ -83,6 +155,7 @@ CHIP_ERROR Camera::Register(chip::EndpointId endpoint, CodeDrivenDataModelProvid
 
 void Camera::Unregister(CodeDrivenDataModelProvider & provider)
 {
+    DetachDefaultDelegates();
     UnregisterDescriptor(provider);
     UnregisterAdditionalClusters(provider);
 
@@ -96,6 +169,10 @@ void Camera::Unregister(CodeDrivenDataModelProvider & provider)
         LogErrorOnFailure(provider.RemoveCluster(&mCameraAVStreamMgmtCluster.Cluster()));
         mCameraAVStreamMgmtCluster.Destroy();
     }
+
+    mDefaultWebRTCDelegate.reset();
+    mDefaultAvsmDelegate.reset();
+    mRequestorClient.reset();
 }
 
 CHIP_ERROR Camera::ClientClusters(ReadOnlyBufferBuilder<ClusterId> & out) const

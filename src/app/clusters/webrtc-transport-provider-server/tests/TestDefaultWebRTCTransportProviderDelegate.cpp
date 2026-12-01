@@ -21,9 +21,9 @@
 
 #include <app/CASESessionManager.h>
 #include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementCluster.h>
-#include <app/clusters/camera-av-stream-management-server/MediaControl.h>
-#include <app/clusters/camera-av-stream-management-server/StreamAllocator.h>
-#include <app/clusters/webrtc-transport-provider-server/WebRTCProviderSessionDelegate.h>
+#include <app/clusters/camera-av-stream-management-server/CameraMediaController.h>
+#include <app/clusters/camera-av-stream-management-server/DefaultCameraAVStreamManagementDelegate.h>
+#include <app/clusters/webrtc-transport-provider-server/DefaultWebRTCTransportProviderDelegate.h>
 #include <app/clusters/webrtc-transport-provider-server/WebRTCTransportProviderCluster.h>
 #include <app/server-cluster/testing/ClusterTester.h>
 #include <clusters/CameraAvStreamManagement/Attributes.h>
@@ -31,6 +31,7 @@
 #include <clusters/WebRTCTransportProvider/Commands.h>
 #include <lib/core/CHIPError.h>
 #include <lib/support/TimerDelegate.h>
+#include <system/SystemClock.h>
 
 #include <algorithm>
 #include <array>
@@ -53,7 +54,7 @@ constexpr CharSpan kValidSdp         = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r
                                        "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
                                        "a=ice-ufrag:ufrag\r\na=ice-pwd:password\r\na=fingerprint:sha-256 00:11\r\n"_span;
 
-class StubMediaControl : public CameraAvStreamManagement::MediaControl
+class StubCameraMediaController : public CameraAvStreamManagement::CameraMediaController
 {
 public:
     CHIP_ERROR StartVideoStream(const CameraAvStreamManagement::VideoStreamStruct & stream) override { return CHIP_NO_ERROR; }
@@ -71,7 +72,7 @@ public:
 
 class FakePeerConnectionFactory;
 
-class FakePeerConnection : public webrtc::PeerConnection
+class FakePeerConnection : public WebRTC::PeerConnection
 {
 public:
     FakePeerConnection(FakePeerConnectionFactory & factory, uint16_t sessionId, PeerConnection::Events & events);
@@ -82,7 +83,7 @@ public:
         createOfferCalls++;
         if (emitSyncOnCreateOffer && createOfferResult == CHIP_NO_ERROR)
         {
-            EmitLocalDescription(webrtc::SdpType::kOffer, kValidSdp);
+            EmitLocalDescription(WebRTC::SdpType::kOffer, kValidSdp);
         }
         return createOfferResult;
     }
@@ -92,18 +93,18 @@ public:
         createAnswerCalls++;
         if (emitSyncOnCreateAnswer && createAnswerResult == CHIP_NO_ERROR)
         {
-            EmitLocalDescription(webrtc::SdpType::kAnswer, kValidSdp);
+            EmitLocalDescription(WebRTC::SdpType::kAnswer, kValidSdp);
         }
         return createAnswerResult;
     }
 
-    CHIP_ERROR SetRemoteDescription(webrtc::SdpType type, CharSpan sdp) override
+    CHIP_ERROR SetRemoteDescription(WebRTC::SdpType type, CharSpan sdp) override
     {
         remoteDescriptions.emplace_back(type, std::string(sdp.data(), sdp.size()));
         return setRemoteResult;
     }
 
-    CHIP_ERROR AddRemoteCandidate(const webrtc::IceCandidate & candidate) override
+    CHIP_ERROR AddRemoteCandidate(const WebRTC::IceCandidate & candidate) override
     {
         remoteCandidates.emplace_back(candidate.candidate.data(), candidate.candidate.size());
         return CHIP_NO_ERROR;
@@ -111,7 +112,7 @@ public:
 
     void Close() override { closed = true; }
 
-    void EmitLocalDescription(webrtc::SdpType type, CharSpan sdp)
+    void EmitLocalDescription(WebRTC::SdpType type, CharSpan sdp)
     {
         if (!closed)
         {
@@ -124,7 +125,7 @@ public:
     {
         if (!closed)
         {
-            events.OnLocalCandidate(webrtc::IceCandidate{ candidate, mid, mline });
+            events.OnLocalCandidate(WebRTC::IceCandidate{ candidate, mid, mline });
         }
     }
 
@@ -155,11 +156,11 @@ public:
     int createOfferCalls          = 0;
     int createAnswerCalls         = 0;
     bool closed                   = false;
-    std::vector<std::pair<webrtc::SdpType, std::string>> remoteDescriptions;
+    std::vector<std::pair<WebRTC::SdpType, std::string>> remoteDescriptions;
     std::vector<std::string> remoteCandidates;
 };
 
-class FakePeerConnectionFactory : public webrtc::PeerConnectionFactory
+class FakePeerConnectionFactory : public WebRTC::PeerConnectionFactory
 {
 public:
     struct CreatedRecord
@@ -167,13 +168,13 @@ public:
         uint16_t sessionId;
         std::vector<uint16_t> videoStreamIds;
         std::vector<uint16_t> audioStreamIds;
-        std::optional<webrtc::IceTransportPolicy> iceTransportPolicy;
+        std::optional<WebRTC::IceTransportPolicy> iceTransportPolicy;
         std::optional<uint16_t> sframeCipherSuite;
         size_t iceServerCount = 0;
     };
 
-    CHIP_ERROR Create(const SessionConfig & config, webrtc::PeerConnection::Events & events,
-                      std::unique_ptr<webrtc::PeerConnection> & outPeerConnection) override
+    CHIP_ERROR Create(const SessionConfig & config, WebRTC::PeerConnection::Events & events,
+                      std::unique_ptr<WebRTC::PeerConnection> & outPeerConnection) override
     {
         ReturnErrorOnFailure(createResult);
 
@@ -228,7 +229,7 @@ FakePeerConnection::~FakePeerConnection()
     list.erase(std::remove(list.begin(), list.end(), this), list.end());
 }
 
-class InterceptingRequestorClient : public webrtc::WebRTCTransportRequestorClient
+class InterceptingRequestorClient : public WebRTC::WebRTCTransportRequestorClient
 {
 public:
     using WebRTCTransportRequestorClient::CommandType;
@@ -316,9 +317,9 @@ private:
     std::vector<Entry> mTimers;
 };
 
-CameraAvStreamManagement::StreamAllocator::Config MakeAllocatorConfig()
+CameraAvStreamManagement::DefaultCameraAVStreamManagementDelegate::Config MakeAvsmDelegateConfig()
 {
-    CameraAvStreamManagement::StreamAllocator::Config config;
+    CameraAvStreamManagement::DefaultCameraAVStreamManagementDelegate::Config config;
     config.availableVideoStreams = {
         { 10,
           StreamUsageEnum::kLiveView,
@@ -375,27 +376,28 @@ MakeAvsmArgs(CameraAvStreamManagement::CameraAVStreamManagementDelegate & delega
     };
 }
 
-struct TestWebRTCProviderSessionDelegate : public ::testing::Test
+struct TestDefaultWebRTCTransportProviderDelegate : public ::testing::Test
 {
     static void SetUpTestSuite() { ASSERT_SUCCESS(Platform::MemoryInit()); }
     static void TearDownTestSuite() { Platform::MemoryShutdown(); }
 
-    TestWebRTCProviderSessionDelegate() :
-        mAllocator(mMediaControl, MakeAllocatorConfig()), mAvsmCluster(MakeAvsmArgs(mAllocator)), mAvsmTester(mAvsmCluster),
-        mRequestorClient(mCaseSessionManager), mSessionDelegate(WebRTCProviderSessionDelegate::Context{
-                                                   .peerFactory              = mPeerFactory,
-                                                   .requestorClient          = mRequestorClient,
-                                                   .timerDelegate            = mTimerDelegate,
-                                                   .avsmCluster              = &mAvsmCluster,
-                                                   .isUtcTimeNull            = [this]() { return mUtcTimeIsNull; },
-                                                   .maxConcurrentSessions    = 2,
-                                                   .connectionTimeoutSeconds = 30,
-                                                   .deferredOffer            = false,
-                                               }),
-        mProviderCluster(kTestEndpointId, mSessionDelegate, mFabricTable), mProviderTester(mProviderCluster)
+    TestDefaultWebRTCTransportProviderDelegate() :
+        mAvsmDelegate(mMediaController, MakeAvsmDelegateConfig()), mAvsmCluster(MakeAvsmArgs(mAvsmDelegate)),
+        mAvsmTester(mAvsmCluster), mRequestorClient(mCaseSessionManager),
+        mProviderDelegate(DefaultWebRTCTransportProviderDelegate::Context{
+            .peerFactory              = mPeerFactory,
+            .requestorClient          = mRequestorClient,
+            .timerDelegate            = mTimerDelegate,
+            .avsmCluster              = &mAvsmCluster,
+            .isUtcTimeNull            = [this]() { return mUtcTimeIsNull; },
+            .maxConcurrentSessions    = 2,
+            .connectionTimeoutSeconds = 30,
+            .deferredOffer            = false,
+        }),
+        mProviderCluster(kTestEndpointId, mProviderDelegate, mFabricTable), mProviderTester(mProviderCluster)
     {
-        mSessionDelegate.SetWebRTCTransportProvider(&mProviderCluster);
-        mAllocator.SetPrivacyObserver(&mSessionDelegate);
+        mProviderDelegate.SetWebRTCTransportProvider(&mProviderCluster);
+        mAvsmDelegate.SetPrivacyObserver(&mProviderDelegate);
     }
 
     void SetUp() override
@@ -433,13 +435,13 @@ struct TestWebRTCProviderSessionDelegate : public ::testing::Test
 
     void TearDown() override
     {
-        mSessionDelegate.Shutdown();
+        mProviderDelegate.Shutdown();
         mProviderCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
         mAvsmCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
     }
 
-    StubMediaControl mMediaControl;
-    CameraAvStreamManagement::StreamAllocator mAllocator;
+    StubCameraMediaController mMediaController;
+    CameraAvStreamManagement::DefaultCameraAVStreamManagementDelegate mAvsmDelegate;
     CameraAvStreamManagement::CameraAVStreamManagementCluster mAvsmCluster;
     ClusterTester mAvsmTester;
     CASESessionManager mCaseSessionManager;
@@ -448,14 +450,14 @@ struct TestWebRTCProviderSessionDelegate : public ::testing::Test
     MultiTimerDelegate mTimerDelegate;
     FabricTable mFabricTable;
     bool mUtcTimeIsNull = false;
-    WebRTCProviderSessionDelegate mSessionDelegate;
+    DefaultWebRTCTransportProviderDelegate mProviderDelegate;
     WebRTCTransportProviderCluster mProviderCluster;
     ClusterTester mProviderTester;
     uint16_t mVideoStreamId = 0;
     uint16_t mAudioStreamId = 0;
 };
 
-TEST_F(TestWebRTCProviderSessionDelegate, SolicitOfferFullNegotiationAndEndSession)
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, SolicitOfferFullNegotiationAndEndSession)
 {
     Commands::SolicitOffer::Type solicit;
     solicit.streamUsage           = StreamUsageEnum::kLiveView;
@@ -469,7 +471,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, SolicitOfferFullNegotiationAndEndSessi
     ASSERT_TRUE(res.response.has_value());
     uint16_t sessionId = res.response->webRTCSessionID;
 
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 1u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 1u);
     EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 1u);
     EXPECT_EQ(mAvsmCluster.GetAllocatedAudioStreams()[0].referenceCount, 1u);
 
@@ -481,7 +483,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, SolicitOfferFullNegotiationAndEndSessi
     EXPECT_EQ(*sessions[0].audioStreams.Value().begin(), mAudioStreamId);
 
     ASSERT_EQ(mPeerFactory.createdRecords.size(), 1u);
-    EXPECT_EQ(mPeerFactory.createdRecords[0].iceTransportPolicy, std::make_optional(webrtc::IceTransportPolicy::kRelay));
+    EXPECT_EQ(mPeerFactory.createdRecords[0].iceTransportPolicy, std::make_optional(WebRTC::IceTransportPolicy::kRelay));
     EXPECT_EQ(mPeerFactory.createdRecords[0].videoStreamIds, (std::vector<uint16_t>{ mVideoStreamId }));
     EXPECT_EQ(mPeerFactory.createdRecords[0].audioStreamIds, (std::vector<uint16_t>{ mAudioStreamId }));
 
@@ -493,7 +495,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, SolicitOfferFullNegotiationAndEndSessi
     conn->EmitLocalCandidate("early-cand"_span, "0"_span, 0);
     EXPECT_TRUE(mRequestorClient.sentCommands.empty());
 
-    conn->EmitLocalDescription(webrtc::SdpType::kOffer, CharSpan(kValidSdp));
+    conn->EmitLocalDescription(WebRTC::SdpType::kOffer, CharSpan(kValidSdp));
     ASSERT_EQ(mRequestorClient.sentCommands.size(), 2u);
     EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kOffer);
     EXPECT_EQ(mRequestorClient.sentCommands[1].type, InterceptingRequestorClient::CommandType::kICECandidates);
@@ -504,25 +506,25 @@ TEST_F(TestWebRTCProviderSessionDelegate, SolicitOfferFullNegotiationAndEndSessi
     answer.sdp             = CharSpan(kValidSdp);
     EXPECT_TRUE(mProviderTester.Invoke(Commands::ProvideAnswer::Id, answer).IsSuccess());
     ASSERT_EQ(conn->remoteDescriptions.size(), 1u);
-    EXPECT_EQ(conn->remoteDescriptions[0].first, webrtc::SdpType::kAnswer);
+    EXPECT_EQ(conn->remoteDescriptions[0].first, WebRTC::SdpType::kAnswer);
 
     // Connected cancels timeout timer; advancing past 30s keeps session alive.
     conn->EmitConnected();
     mTimerDelegate.AdvanceClock(System::Clock::Seconds32(35));
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 1u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 1u);
 
     Commands::EndSession::Type endReq;
     endReq.webRTCSessionID = sessionId;
     endReq.reason          = WebRTCEndReasonEnum::kUserHangup;
     EXPECT_TRUE(mProviderTester.Invoke(Commands::EndSession::Id, endReq).IsSuccess());
 
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 0u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
     EXPECT_TRUE(mProviderCluster.GetCurrentSessions().empty());
     EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 0u);
     EXPECT_EQ(mAvsmCluster.GetAllocatedAudioStreams()[0].referenceCount, 0u);
 }
 
-TEST_F(TestWebRTCProviderSessionDelegate, ProvideOfferSlotLimitDoesNotLeak)
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, ProvideOfferSlotLimitDoesNotLeak)
 {
     Commands::ProvideOffer::Type offer;
     offer.webRTCSessionID.SetNull();
@@ -533,12 +535,12 @@ TEST_F(TestWebRTCProviderSessionDelegate, ProvideOfferSlotLimitDoesNotLeak)
 
     ASSERT_TRUE(mProviderTester.Invoke(Commands::ProvideOffer::Id, offer).IsSuccess());
     ASSERT_TRUE(mProviderTester.Invoke(Commands::ProvideOffer::Id, offer).IsSuccess());
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 2u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 2u);
     EXPECT_EQ(mProviderCluster.GetCurrentSessions().size(), 2u);
 
     auto overLimit = mProviderTester.Invoke(Commands::ProvideOffer::Id, offer);
     EXPECT_EQ(overLimit.GetStatusCode(), ClusterStatusCode(Status::ResourceExhausted));
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 2u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 2u);
     EXPECT_EQ(mProviderCluster.GetCurrentSessions().size(), 2u);
     EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 2u);
 
@@ -549,10 +551,10 @@ TEST_F(TestWebRTCProviderSessionDelegate, ProvideOfferSlotLimitDoesNotLeak)
     endReq.reason          = WebRTCEndReasonEnum::kUserHangup;
     ASSERT_TRUE(mProviderTester.Invoke(Commands::EndSession::Id, endReq).IsSuccess());
     EXPECT_TRUE(mProviderTester.Invoke(Commands::ProvideOffer::Id, offer).IsSuccess());
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 2u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 2u);
 }
 
-TEST_F(TestWebRTCProviderSessionDelegate, SolicitOfferOverLimitSendsEndAndRemovesClusterSession)
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, SolicitOfferOverLimitSendsEndAndRemovesClusterSession)
 {
     Commands::ProvideOffer::Type offer;
     offer.webRTCSessionID.SetNull();
@@ -575,14 +577,14 @@ TEST_F(TestWebRTCProviderSessionDelegate, SolicitOfferOverLimitSendsEndAndRemove
 
     mTimerDelegate.AdvanceClock(System::Clock::kZero);
     EXPECT_EQ(mProviderCluster.GetCurrentSessions().size(), 2u);
-    EXPECT_FALSE(mSessionDelegate.HasSession(overId));
+    EXPECT_FALSE(mProviderDelegate.HasSession(overId));
     ASSERT_FALSE(mRequestorClient.sentCommands.empty());
     EXPECT_EQ(mRequestorClient.sentCommands.back().type, InterceptingRequestorClient::CommandType::kEnd);
     EXPECT_EQ(mRequestorClient.sentCommands.back().sessionId, overId);
     EXPECT_EQ(mRequestorClient.sentCommands.back().endReason, WebRTCEndReasonEnum::kOutOfResources);
 }
 
-TEST_F(TestWebRTCProviderSessionDelegate, PeerClosedAndTimeoutCleanUpClusterState)
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, PeerClosedAndTimeoutCleanUpClusterState)
 {
     Commands::ProvideOffer::Type offer;
     offer.webRTCSessionID.SetNull();
@@ -599,22 +601,22 @@ TEST_F(TestWebRTCProviderSessionDelegate, PeerClosedAndTimeoutCleanUpClusterStat
     FakePeerConnection * conn1 = mPeerFactory.FindConnection(id1);
     ASSERT_NE(conn1, nullptr);
     conn1->EmitClosed();
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 0u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
     EXPECT_TRUE(mProviderCluster.GetCurrentSessions().empty());
     EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 0u);
 
     auto res2 = mProviderTester.Invoke(Commands::ProvideOffer::Id, offer);
     ASSERT_TRUE(res2.IsSuccess());
     ASSERT_TRUE(res2.response.has_value());
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 1u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 1u);
 
     mTimerDelegate.AdvanceClock(System::Clock::Seconds32(31));
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 0u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
     EXPECT_TRUE(mProviderCluster.GetCurrentSessions().empty());
     EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 0u);
 }
 
-TEST_F(TestWebRTCProviderSessionDelegate, PrivacyModeEndsLiveViewSession)
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, PrivacyModeEndsLiveViewSession)
 {
     Commands::ProvideOffer::Type offer;
     offer.webRTCSessionID.SetNull();
@@ -631,7 +633,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, PrivacyModeEndsLiveViewSession)
 
     EXPECT_TRUE(
         mAvsmTester.WriteAttribute(CameraAvStreamManagement::Attributes::SoftLivestreamPrivacyModeEnabled::Id, true).IsSuccess());
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 0u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
     EXPECT_TRUE(mProviderCluster.GetCurrentSessions().empty());
     EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 0u);
     EXPECT_EQ(mAvsmCluster.GetAllocatedAudioStreams()[0].referenceCount, 0u);
@@ -642,7 +644,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, PrivacyModeEndsLiveViewSession)
     EXPECT_EQ(mRequestorClient.sentCommands.back().endReason, WebRTCEndReasonEnum::kPrivacyMode);
 }
 
-TEST_F(TestWebRTCProviderSessionDelegate, SFrameAndUtcTimeValidation)
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, SFrameAndUtcTimeValidation)
 {
     uint8_t shortKey[8] = {};
     Structs::SFrameStruct::Type badSframe;
@@ -671,9 +673,22 @@ TEST_F(TestWebRTCProviderSessionDelegate, SFrameAndUtcTimeValidation)
     offer.ICEServers = MakeOptional(DataModel::List<const Globals::Structs::ICEServerStruct::Type>(&iceServer, 1));
 
     EXPECT_EQ(mProviderTester.Invoke(Commands::ProvideOffer::Id, offer).GetStatusCode(), ClusterStatusCode(Status::InvalidInState));
+
+    // When isUtcTimeNull callback is null, IsUTCTimeNull falls back to SystemClock::GetClock_RealTime.
+    DefaultWebRTCTransportProviderDelegate defaultUtcDelegate(DefaultWebRTCTransportProviderDelegate::Context{
+        .peerFactory     = mPeerFactory,
+        .requestorClient = mRequestorClient,
+        .timerDelegate   = mTimerDelegate,
+        .avsmCluster     = &mAvsmCluster,
+    });
+    System::Clock::Microseconds64 utcTime;
+    const bool expectedNull = (System::SystemClock().GetClock_RealTime(utcTime) != CHIP_NO_ERROR);
+    bool actualNull         = !expectedNull;
+    ASSERT_SUCCESS(defaultUtcDelegate.IsUTCTimeNull(actualNull));
+    EXPECT_EQ(actualNull, expectedNull);
 }
 
-TEST_F(TestWebRTCProviderSessionDelegate, ProvideAnswerStateChecksAndRetryOnFailure)
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, ProvideAnswerStateChecksAndRetryOnFailure)
 {
     Commands::SolicitOffer::Type solicit;
     solicit.streamUsage           = StreamUsageEnum::kLiveView;
@@ -695,7 +710,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, ProvideAnswerStateChecksAndRetryOnFail
     EXPECT_FALSE(mProviderTester.Invoke(Commands::ProvideAnswer::Id, answer).IsSuccess());
 
     // Emit local Offer, then fail first SetRemoteDescription; retry must still run.
-    conn->EmitLocalDescription(webrtc::SdpType::kOffer, kValidSdp);
+    conn->EmitLocalDescription(WebRTC::SdpType::kOffer, kValidSdp);
     conn->setRemoteResult = CHIP_ERROR_INTERNAL;
     EXPECT_FALSE(mProviderTester.Invoke(Commands::ProvideAnswer::Id, answer).IsSuccess());
 
@@ -705,7 +720,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, ProvideAnswerStateChecksAndRetryOnFail
     EXPECT_TRUE(mProviderTester.Invoke(Commands::ProvideAnswer::Id, answer).IsSuccess());
 }
 
-TEST_F(TestWebRTCProviderSessionDelegate, ReOfferPreservesMetadataAndRollsBackOnError)
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, ReOfferPreservesMetadataAndRollsBackOnError)
 {
     Commands::ProvideOffer::Type offer;
     offer.webRTCSessionID.SetNull();
@@ -722,7 +737,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, ReOfferPreservesMetadataAndRollsBackOn
     FakePeerConnection * conn = mPeerFactory.FindConnection(sessionId);
     ASSERT_NE(conn, nullptr);
     EXPECT_EQ(conn->createAnswerCalls, 1);
-    conn->EmitLocalDescription(webrtc::SdpType::kAnswer, kValidSdp);
+    conn->EmitLocalDescription(WebRTC::SdpType::kAnswer, kValidSdp);
     ASSERT_EQ(mRequestorClient.sentCommands.size(), 1u);
     EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kAnswer);
 
@@ -749,7 +764,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, ReOfferPreservesMetadataAndRollsBackOn
     EXPECT_EQ(mAvsmCluster.GetAllocatedAudioStreams()[0].referenceCount, 1u);
 }
 
-TEST_F(TestWebRTCProviderSessionDelegate, SyncOfferDispatchIsDeferredPastResponseAndTimeoutSendsEnd)
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, SyncOfferDispatchIsDeferredPastResponseAndTimeoutSendsEnd)
 {
     mPeerFactory.nextEmitSyncOnCreateOffer = true;
 
@@ -773,7 +788,7 @@ TEST_F(TestWebRTCProviderSessionDelegate, SyncOfferDispatchIsDeferredPastRespons
 
     // Timeout before answer must send End(kInviteTimeout) and clean up session.
     mTimerDelegate.AdvanceClock(System::Clock::Seconds32(31));
-    EXPECT_EQ(mSessionDelegate.SessionCount(), 0u);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
     ASSERT_EQ(mRequestorClient.sentCommands.size(), 2u);
     EXPECT_EQ(mRequestorClient.sentCommands[1].type, InterceptingRequestorClient::CommandType::kEnd);
     EXPECT_EQ(mRequestorClient.sentCommands[1].sessionId, sessionId);

@@ -478,7 +478,7 @@ TEST_F(TestRootNodeFeatures, TlsFeatureRejectsOutOfRangeBounds)
         TlsFeature::Context{ .enabled        = true,
                              .maxRootCerts   = 5,
                              .maxClientCerts = 5,
-                             .maxEndpoints   = static_cast<uint8_t>(kMaxProvisionedTlsEndpoints + 1) },
+                             .maxEndpoints   = static_cast<uint8_t>(Tls::kMaxProvisionedTlsEndpoints + 1) },
     };
 
     for (const auto & ctx : invalidContexts)

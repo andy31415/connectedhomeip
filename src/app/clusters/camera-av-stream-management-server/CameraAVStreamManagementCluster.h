@@ -18,7 +18,7 @@
 #pragma once
 
 #include <app/StatusResponse.h>
-#include <app/clusters/camera-av-stream-management-server/Types.h>
+#include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementTypes.h>
 #include <app/reporting/reporting.h>
 #include <app/server-cluster/DefaultServerCluster.h>
 #include <clusters/CameraAvStreamManagement/Attributes.h>

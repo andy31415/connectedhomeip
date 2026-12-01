@@ -30,7 +30,7 @@ using BoardChime = chip::app::MosaicoChime;
 #endif
 
 #if CONFIG_ALL_DEVICES_ENABLE_CAMERA && ALL_DEVICES_ENABLE_CAMERA
-#include "Esp32Camera.h"
+#include "CoreS3Camera.h"
 #include <app/server/Server.h>
 #endif
 
@@ -45,7 +45,7 @@ void RegisterDeviceFactoryOverrides(TimerDelegate & timerDelegate, PersistentSto
 #endif
 #if CONFIG_ALL_DEVICES_ENABLE_CAMERA && ALL_DEVICES_ENABLE_CAMERA
     AppDeviceFactory::GetInstance().RegisterCreator("camera", [&timerDelegate]() {
-        return AppDeviceFactory::MakeDevice<Esp32Camera>(Esp32Camera::Context{
+        return AppDeviceFactory::MakeDevice<CoreS3Camera>(CoreS3Camera::Context{
             .fabricTable        = Server::GetInstance().GetFabricTable(),
             .caseSessionManager = *Server::GetInstance().GetCASESessionManager(),
             .timerDelegate      = timerDelegate,

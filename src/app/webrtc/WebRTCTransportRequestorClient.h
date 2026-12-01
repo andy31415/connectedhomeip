@@ -37,7 +37,7 @@
 
 namespace chip {
 namespace app {
-namespace webrtc {
+namespace WebRTC {
 
 /**
  * Sends outbound Matter commands to a peer's WebRTCTransportRequestor cluster over CASE
@@ -164,6 +164,6 @@ private:
     std::vector<std::unique_ptr<PendingRequest>> mPendingRequests;
 };
 
-} // namespace webrtc
+} // namespace WebRTC
 } // namespace app
 } // namespace chip

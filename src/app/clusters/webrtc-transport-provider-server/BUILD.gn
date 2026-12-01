@@ -30,15 +30,18 @@ source_set("webrtc-transport-provider-server") {
   ]
 }
 
-source_set("session-delegate") {
+source_set("default-delegate") {
   sources = [
-    "WebRTCProviderSessionDelegate.cpp",
-    "WebRTCProviderSessionDelegate.h",
+    "DefaultWebRTCTransportProviderDelegate.cpp",
+    "DefaultWebRTCTransportProviderDelegate.h",
   ]
 
   cflags = [ "-Wconversion" ]
 
-  deps = [ "${chip_root}/src/lib/support" ]
+  deps = [
+    "${chip_root}/src/lib/support",
+    "${chip_root}/src/system",
+  ]
 
   public_deps = [
     ":webrtc-transport-provider-server",

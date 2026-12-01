@@ -22,7 +22,7 @@ chip_test_suite("tests") {
 
   test_sources = [
     "TestCameraAVStreamManagementCluster.cpp",
-    "TestStreamAllocator.cpp",
+    "TestDefaultCameraAVStreamManagementDelegate.cpp",
   ]
 
   cflags = [ "-Wconversion" ]
@@ -30,7 +30,7 @@ chip_test_suite("tests") {
   public_deps = [
     "${chip_root}/src/app:attribute-persistence",
     "${chip_root}/src/app/clusters/camera-av-stream-management-server",
-    "${chip_root}/src/app/clusters/camera-av-stream-management-server:stream-allocator",
+    "${chip_root}/src/app/clusters/camera-av-stream-management-server:default-delegate",
     "${chip_root}/src/app/server-cluster/testing",
     "${chip_root}/src/lib/core:string-builder-adapters",
     "${chip_root}/src/lib/support",
