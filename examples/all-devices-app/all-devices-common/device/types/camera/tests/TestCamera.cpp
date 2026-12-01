@@ -154,21 +154,26 @@ TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
     {
         ClusterTester avsmTester(camera.CameraAVStreamManagementCluster());
         CameraAvStreamManagement::Attributes::FeatureMap::TypeInfo::DecodableType featureMap = 0;
-        ASSERT_EQ(avsmTester.ReadAttribute(CameraAvStreamManagement::Attributes::FeatureMap::Id, featureMap), CHIP_NO_ERROR);
+        ASSERT_SUCCESS(avsmTester.ReadAttribute(CameraAvStreamManagement::Attributes::FeatureMap::Id, featureMap));
         EXPECT_TRUE((featureMap & to_underlying(CameraAvStreamManagement::Feature::kVideo)) != 0);
         EXPECT_TRUE((featureMap & to_underlying(CameraAvStreamManagement::Feature::kAudio)) != 0);
         EXPECT_TRUE((featureMap & to_underlying(CameraAvStreamManagement::Feature::kSnapshot)) != 0);
 
         uint8_t maxConcurrentEncoders = 0;
-        ASSERT_EQ(avsmTester.ReadAttribute(CameraAvStreamManagement::Attributes::MaxConcurrentEncoders::Id, maxConcurrentEncoders),
-                  CHIP_NO_ERROR);
+        ASSERT_SUCCESS(
+            avsmTester.ReadAttribute(CameraAvStreamManagement::Attributes::MaxConcurrentEncoders::Id, maxConcurrentEncoders));
         EXPECT_GE(maxConcurrentEncoders, 1U);
 
         VideoSensorParamsStruct sensorParams;
-        ASSERT_EQ(avsmTester.ReadAttribute(CameraAvStreamManagement::Attributes::VideoSensorParams::Id, sensorParams),
-                  CHIP_NO_ERROR);
+        ASSERT_SUCCESS(avsmTester.ReadAttribute(CameraAvStreamManagement::Attributes::VideoSensorParams::Id, sensorParams));
         EXPECT_GT(sensorParams.sensorWidth, 0U);
         EXPECT_GT(sensorParams.sensorHeight, 0U);
+        EXPECT_FALSE(sensorParams.maxHDRFPS.HasValue());
+
+        Globals::Structs::ViewportStruct::Type viewport;
+        ASSERT_SUCCESS(avsmTester.ReadAttribute(CameraAvStreamManagement::Attributes::Viewport::Id, viewport));
+        EXPECT_GT(viewport.x2, viewport.x1);
+        EXPECT_GT(viewport.y2, viewport.y1);
 
         CameraAvStreamManagement::Commands::VideoStreamAllocate::Type videoAllocCmd;
         videoAllocCmd.streamUsage      = Globals::StreamUsageEnum::kLiveView;
@@ -195,6 +200,7 @@ TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
 
         auto allocResult = avsmTester.Invoke(CameraAvStreamManagement::Commands::SnapshotStreamAllocate::Id, allocCmd);
         ASSERT_TRUE(allocResult.IsSuccess());
+        ASSERT_TRUE(allocResult.response.has_value());
 
         CameraAvStreamManagement::Commands::CaptureSnapshot::Type captureCmd;
         captureCmd.snapshotStreamID    = DataModel::MakeNullable(allocResult.response->snapshotStreamID);
@@ -202,6 +208,7 @@ TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
 
         auto captureResult = avsmTester.Invoke(CameraAvStreamManagement::Commands::CaptureSnapshot::Id, captureCmd);
         ASSERT_TRUE(captureResult.IsSuccess());
+        ASSERT_TRUE(captureResult.response.has_value());
         EXPECT_EQ(captureResult.response->imageCodec, ImageCodecEnum::kJpeg);
         ASSERT_GE(captureResult.response->data.size(), 2U);
         EXPECT_EQ(captureResult.response->data[0], 0xFF);
@@ -210,7 +217,7 @@ TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
         // SolicitOffer exercises DefaultWebRTCTransportProviderDelegate and fails cleanly at NullPeerConnectionFactory.
         ClusterTester webrtcTester(camera.WebRTCTransportProviderCluster());
         WebRTCTransportProvider::Attributes::CurrentSessions::TypeInfo::DecodableType sessions;
-        ASSERT_EQ(webrtcTester.ReadAttribute(WebRTCTransportProvider::Attributes::CurrentSessions::Id, sessions), CHIP_NO_ERROR);
+        ASSERT_SUCCESS(webrtcTester.ReadAttribute(WebRTCTransportProvider::Attributes::CurrentSessions::Id, sessions));
         auto iter = sessions.begin();
         EXPECT_FALSE(iter.Next());
         EXPECT_SUCCESS(iter.GetStatus());
@@ -223,7 +230,9 @@ TEST_F(TestCamera, CameraAvsmAttributesAndStubWebRTC)
         auto solicitResult = webrtcTester.Invoke(WebRTCTransportProvider::Commands::SolicitOffer::Id, solicitCmd);
         EXPECT_FALSE(solicitResult.IsSuccess());
         EXPECT_TRUE(camera.WebRTCTransportProviderCluster().GetCurrentSessions().empty());
-        EXPECT_EQ(camera.CameraAVStreamManagementCluster().GetAllocatedVideoStreams()[0].referenceCount, 0U);
+        const auto & allocatedVideos = camera.CameraAVStreamManagementCluster().GetAllocatedVideoStreams();
+        ASSERT_FALSE(allocatedVideos.empty());
+        EXPECT_EQ(allocatedVideos[0].referenceCount, 0U);
 
         CameraAvStreamManagement::Commands::VideoStreamDeallocate::Type videoDeallocCmd;
         videoDeallocCmd.videoStreamID = videoAllocResult.response->videoStreamID;
@@ -242,9 +251,20 @@ TEST_F(TestCamera, SnapshotCameraValidationRegistrationAndReregistration)
     LoggingSnapshotCamera invalidSnapshotCamera(withVideo);
     EXPECT_EQ(invalidSnapshotCamera.Register(kSnapshotCameraEndpoint, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
 
+    SnapshotCamera::Config missingSnapshot = LoggingSnapshotCamera::DefaultConfig();
+    missingSnapshot.features.Clear(CameraAvStreamManagement::Feature::kSnapshot);
+    LoggingSnapshotCamera missingSnapshotCamera(missingSnapshot);
+    EXPECT_EQ(missingSnapshotCamera.Register(kSnapshotCameraEndpoint, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
+
+    SnapshotCamera::Config emptyCaps = LoggingSnapshotCamera::DefaultConfig();
+    emptyCaps.snapshotCapabilities.clear();
+    LoggingSnapshotCamera emptyCapsCamera(emptyCaps);
+    EXPECT_EQ(emptyCapsCamera.Register(kSnapshotCameraEndpoint, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
+
     LoggingSnapshotCamera snapshotCamera;
     ASSERT_SUCCESS(snapshotCamera.Register(kSnapshotCameraEndpoint, mProvider));
     EXPECT_EQ(snapshotCamera.GetEndpointId(), kSnapshotCameraEndpoint);
+    EXPECT_EQ(snapshotCamera.Register(kSecondCameraEndpoint, mProvider), CHIP_ERROR_INCORRECT_STATE);
     ASSERT_SUCCESS(mProvider.Startup(mContext.ImContext()));
 
     ReadOnlyBufferBuilder<DataModel::DeviceTypeEntry> deviceTypes;
@@ -271,7 +291,7 @@ TEST_F(TestCamera, SnapshotCameraValidationRegistrationAndReregistration)
 
     ClusterTester avsmTester(snapshotCamera.CameraAVStreamManagementCluster());
     CameraAvStreamManagement::Attributes::FeatureMap::TypeInfo::DecodableType featureMap = 0;
-    ASSERT_EQ(avsmTester.ReadAttribute(CameraAvStreamManagement::Attributes::FeatureMap::Id, featureMap), CHIP_NO_ERROR);
+    ASSERT_SUCCESS(avsmTester.ReadAttribute(CameraAvStreamManagement::Attributes::FeatureMap::Id, featureMap));
     EXPECT_TRUE((featureMap & to_underlying(CameraAvStreamManagement::Feature::kSnapshot)) != 0);
     EXPECT_EQ(featureMap & to_underlying(CameraAvStreamManagement::Feature::kVideo), 0U);
     EXPECT_EQ(featureMap & to_underlying(CameraAvStreamManagement::Feature::kAudio), 0U);
@@ -292,6 +312,7 @@ TEST_F(TestCamera, SnapshotCameraValidationRegistrationAndReregistration)
 
     auto captureResult = avsmTester.Invoke(CameraAvStreamManagement::Commands::CaptureSnapshot::Id, captureCmd);
     ASSERT_TRUE(captureResult.IsSuccess());
+    ASSERT_TRUE(captureResult.response.has_value());
     EXPECT_EQ(captureResult.response->imageCodec, ImageCodecEnum::kJpeg);
     ASSERT_GE(captureResult.response->data.size(), 2U);
     EXPECT_EQ(captureResult.response->data[0], 0xFF);
@@ -305,6 +326,45 @@ TEST_F(TestCamera, SnapshotCameraValidationRegistrationAndReregistration)
     ASSERT_SUCCESS(snapshotCamera.Register(kSecondCameraEndpoint, mProvider));
     EXPECT_EQ(snapshotCamera.GetEndpointId(), kSecondCameraEndpoint);
     snapshotCamera.Unregister(mProvider);
+}
+
+TEST_F(TestCamera, CameraDoubleRegisterAndShutdownBeforeUnregister)
+{
+    LoggingCamera camera(MakeLoggingCameraContext());
+    ASSERT_SUCCESS(camera.Register(kCameraEndpoint, mProvider));
+    EXPECT_EQ(camera.Register(kSecondCameraEndpoint, mProvider), CHIP_ERROR_INCORRECT_STATE);
+    ASSERT_SUCCESS(mProvider.Startup(mContext.ImContext()));
+
+    // Provider shutdown before Camera::Unregister must not crash during DetachDefaultDelegates().
+    EXPECT_SUCCESS(mProvider.Shutdown());
+    camera.Unregister(mProvider);
+    EXPECT_EQ(camera.GetEndpointId(), kInvalidEndpointId);
+}
+
+TEST_F(TestCamera, LoggingCameraMediaControllerTracksMultipleVideoStreams)
+{
+    LoggingCameraMediaController controller("TestCam", /* snapshotOnly = */ false);
+    VideoStreamStruct s1;
+    s1.videoStreamID = 1;
+    s1.maxFrameRate  = 15;
+    VideoStreamStruct s2;
+    s2.videoStreamID = 2;
+    s2.maxFrameRate  = 30;
+
+    ASSERT_SUCCESS(controller.StartVideoStream(s1));
+    EXPECT_EQ(controller.GetActiveVideoFrameRate(), std::make_optional<uint16_t>(15));
+
+    ASSERT_SUCCESS(controller.StartVideoStream(s2));
+    EXPECT_EQ(controller.GetActiveVideoFrameRate(), std::make_optional<uint16_t>(30));
+
+    ASSERT_SUCCESS(controller.StopVideoStream(2));
+    EXPECT_EQ(controller.GetActiveVideoFrameRate(), std::make_optional<uint16_t>(15));
+
+    ASSERT_SUCCESS(controller.StopVideoStream(1));
+    EXPECT_EQ(controller.GetActiveVideoFrameRate(), std::make_optional<uint16_t>(0));
+
+    LoggingCameraMediaController snapOnly("SnapOnly", /* snapshotOnly = */ true);
+    EXPECT_EQ(snapOnly.OnVideoStreamModified(1, std::make_optional(true), std::nullopt), CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE);
 }
 
 } // namespace

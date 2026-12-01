@@ -61,7 +61,14 @@ struct FeatureExtraDeviceTypesTraits
 template <typename Feature>
 struct FeatureExtraDeviceTypesTraits<Feature, std::void_t<decltype(std::declval<const Feature &>().ExtraDeviceTypes())>>
 {
-    static Span<const DataModel::DeviceTypeEntry> Get(const Feature & feature) { return feature.ExtraDeviceTypes(); }
+    static Span<const DataModel::DeviceTypeEntry> Get(const Feature & feature)
+    {
+        if (!FeatureEnabledTraits<Feature>::IsEnabled(feature))
+        {
+            return {};
+        }
+        return feature.ExtraDeviceTypes();
+    }
 };
 
 template <typename Feature, typename = void>
@@ -80,7 +87,14 @@ struct FeatureExtraClientClustersTraits
 template <typename Feature>
 struct FeatureExtraClientClustersTraits<Feature, std::void_t<decltype(std::declval<const Feature &>().ExtraClientClusters())>>
 {
-    static Span<const ClusterId> Get(const Feature & feature) { return feature.ExtraClientClusters(); }
+    static Span<const ClusterId> Get(const Feature & feature)
+    {
+        if (!FeatureEnabledTraits<Feature>::IsEnabled(feature))
+        {
+            return {};
+        }
+        return feature.ExtraClientClusters();
+    }
 };
 
 } // namespace detail

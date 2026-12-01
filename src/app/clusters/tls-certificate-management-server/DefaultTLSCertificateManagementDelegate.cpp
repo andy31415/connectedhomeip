@@ -26,7 +26,6 @@
 
 #include <array>
 #include <cstring>
-#include <memory>
 #include <new>
 
 using namespace chip;
@@ -45,6 +44,63 @@ namespace {
 constexpr uint16_t kSpecMaxCertBytes     = 3000;
 constexpr uint16_t kMaxIntermediateCerts = 10;
 
+template <typename T>
+class PlatformArray
+{
+public:
+    PlatformArray() = default;
+    ~PlatformArray() { Free(); }
+
+    PlatformArray(const PlatformArray &)             = delete;
+    PlatformArray & operator=(const PlatformArray &) = delete;
+
+    bool Alloc(size_t count)
+    {
+        Free();
+        if (count == 0)
+        {
+            return true;
+        }
+        if (count > SIZE_MAX / sizeof(T))
+        {
+            return false;
+        }
+        void * mem = MemoryAlloc(count * sizeof(T));
+        if (mem == nullptr)
+        {
+            return false;
+        }
+        mData = static_cast<T *>(mem);
+        for (size_t i = 0; i < count; ++i)
+        {
+            new (&mData[i]) T();
+        }
+        mCount = count;
+        return true;
+    }
+
+    void Free()
+    {
+        if (mData != nullptr)
+        {
+            for (size_t i = mCount; i > 0; --i)
+            {
+                mData[i - 1].~T();
+            }
+            MemoryFree(mData);
+            mData  = nullptr;
+            mCount = 0;
+        }
+    }
+
+    T * Get() { return mData; }
+    T & operator[](size_t idx) { return mData[idx]; }
+
+private:
+    T * mData     = nullptr;
+    size_t mCount = 0;
+};
+
 struct InlineBufferedRootCert : CertificateTable::BufferedRootCert
 {
     PersistenceBuffer<CHIP_CONFIG_TLS_PERSISTED_ROOT_CERT_BYTES> buffer;
@@ -55,6 +111,63 @@ struct InlineBufferedClientCert : CertificateTable::BufferedClientCert
 {
     PersistenceBuffer<CHIP_CONFIG_TLS_PERSISTED_CLIENT_CERT_BYTES> buffer;
     InlineBufferedClientCert() : CertificateTable::BufferedClientCert(buffer) {}
+    ~InlineBufferedClientCert() { ClearSecretData(buffer.mBuffer, sizeof(buffer.mBuffer)); }
+};
+
+CHIP_ERROR BuildRootCertView(FabricIndex fabric, const CertificateTable::RootCertStruct & src, TLSCertStruct::Type & out)
+{
+    VerifyOrReturnError(src.certificate.HasValue(), CHIP_ERROR_INTERNAL);
+    const ByteSpan srcCert = src.certificate.Value();
+    VerifyOrReturnError(srcCert.size() <= kSpecMaxCertBytes, CHIP_ERROR_BUFFER_TOO_SMALL);
+    out.fabricIndex = fabric;
+    out.caid        = src.caid;
+    out.certificate.SetValue(srcCert);
+    return CHIP_NO_ERROR;
+}
+
+struct ClientCertSpanView
+{
+    std::array<ByteSpan, kMaxIntermediateCerts> intermediateSpans{};
+
+    CHIP_ERROR Populate(FabricIndex fabric, const CertificateTable::ClientCertStruct & src,
+                        TLSClientCertificateDetailStruct::Type & out)
+    {
+        VerifyOrReturnError(src.clientCertificate.HasValue(), CHIP_ERROR_INTERNAL);
+        if (!src.clientCertificate.Value().IsNull())
+        {
+            const ByteSpan srcCert = src.clientCertificate.Value().Value();
+            VerifyOrReturnError(srcCert.size() <= kSpecMaxCertBytes, CHIP_ERROR_BUFFER_TOO_SMALL);
+            out.clientCertificate.SetValue(Nullable<ByteSpan>(srcCert));
+        }
+        else
+        {
+            out.clientCertificate.SetValue(Nullable<ByteSpan>());
+        }
+
+        if (src.intermediateCertificates.HasValue())
+        {
+            auto srcIter = src.intermediateCertificates.Value().begin();
+            uint8_t idx  = 0;
+            while (srcIter.Next())
+            {
+                VerifyOrReturnError(idx < kMaxIntermediateCerts, CHIP_ERROR_NO_MEMORY);
+                const ByteSpan srcInter = srcIter.GetValue();
+                VerifyOrReturnError(srcInter.size() <= kSpecMaxCertBytes, CHIP_ERROR_BUFFER_TOO_SMALL);
+                intermediateSpans[idx] = srcInter;
+                ++idx;
+            }
+            ReturnErrorOnFailure(srcIter.GetStatus());
+            out.intermediateCertificates.SetValue(List<ByteSpan>(intermediateSpans.data(), idx));
+        }
+        else
+        {
+            out.intermediateCertificates.SetValue(List<ByteSpan>());
+        }
+
+        out.fabricIndex = fabric;
+        out.ccdid       = src.ccdid;
+        return CHIP_NO_ERROR;
+    }
 };
 
 struct OwnedRootCertBuffer
@@ -63,6 +176,7 @@ struct OwnedRootCertBuffer
 
     CHIP_ERROR Populate(FabricIndex fabric, const CertificateTable::RootCertStruct & src, TLSCertStruct::Type & out)
     {
+        VerifyOrReturnError(src.certificate.HasValue(), CHIP_ERROR_INTERNAL);
         const ByteSpan srcCert = src.certificate.Value();
         VerifyOrReturnError(srcCert.size() <= kSpecMaxCertBytes, CHIP_ERROR_BUFFER_TOO_SMALL);
         certBytes.Free();
@@ -88,6 +202,7 @@ struct OwnedClientCertBuffer
     CHIP_ERROR Populate(FabricIndex fabric, const CertificateTable::ClientCertStruct & src,
                         TLSClientCertificateDetailStruct::Type & out)
     {
+        VerifyOrReturnError(src.clientCertificate.HasValue(), CHIP_ERROR_INTERNAL);
         certBytes.Free();
         for (auto & buf : intermediateBytes)
         {
@@ -141,11 +256,19 @@ struct OwnedClientCertBuffer
     }
 };
 
-CHIP_ERROR FingerprintMatch(const ByteSpan & fingerprint, const ByteSpan & cert, bool & outMatch)
+CHIP_ERROR FingerprintMatch(ByteSpan fingerprint, ByteSpan cert, bool & outMatch)
 {
+    if (fingerprint.size() != kSHA256_Hash_Length)
+    {
+        outMatch = false;
+        return CHIP_NO_ERROR;
+    }
+
+    static constexpr uint8_t kEmpty = 0;
+    const uint8_t * dataPtr         = cert.empty() ? &kEmpty : cert.data();
     std::array<uint8_t, kSHA256_Hash_Length> fingerprintPayload{};
     MutableByteSpan calculatedFingerprint(fingerprintPayload);
-    ReturnErrorOnFailure(Hash_SHA256(cert.data(), cert.size(), fingerprintPayload.data()));
+    ReturnErrorOnFailure(Hash_SHA256(dataPtr, cert.size(), fingerprintPayload.data()));
     outMatch = fingerprint.data_equal(calculatedFingerprint);
     return CHIP_NO_ERROR;
 }
@@ -205,13 +328,12 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::LoadedRootCerts(EndpointId m
     UniquePtr<InlineBufferedRootCert> certBuffer(New<InlineBufferedRootCert>());
     VerifyOrReturnError(certBuffer, CHIP_ERROR_NO_MEMORY);
 
-    OwnedRootCertBuffer payload;
     TLSCertStruct::Type certStruct;
 
     return mCertificateTable.IterateRootCertificates(fabric, *certBuffer, [&](auto & iterator) -> CHIP_ERROR {
         while (iterator.Next(certBuffer->GetCert()))
         {
-            ReturnErrorOnFailure(payload.Populate(fabric, certBuffer->GetCert(), certStruct));
+            ReturnErrorOnFailure(BuildRootCertView(fabric, certBuffer->GetCert(), certStruct));
             ReturnErrorOnFailure(loadedCallback(certStruct));
         }
         return CHIP_NO_ERROR;
@@ -231,10 +353,11 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::RootCertsForFabric(EndpointI
         return loadedCallback(emptyList);
     }
 
-    std::unique_ptr<OwnedRootCertBuffer[]> rootCertificatePayloads(new (std::nothrow) OwnedRootCertBuffer[numRootCerts]);
-    std::unique_ptr<RootCertStructType[]> rootCertificates(new (std::nothrow) RootCertStructType[numRootCerts]);
+    PlatformArray<OwnedRootCertBuffer> rootCertificatePayloads;
+    PlatformArray<RootCertStructType> rootCertificates;
     UniquePtr<InlineBufferedRootCert> certBuffer(New<InlineBufferedRootCert>());
-    VerifyOrReturnError(certBuffer && rootCertificatePayloads && rootCertificates, CHIP_ERROR_NO_MEMORY);
+    VerifyOrReturnError(certBuffer && rootCertificatePayloads.Alloc(numRootCerts) && rootCertificates.Alloc(numRootCerts),
+                        CHIP_ERROR_NO_MEMORY);
 
     uint8_t count = 0;
     auto result   = mCertificateTable.IterateRootCertificates(fabric, *certBuffer, [&](auto & iterator) -> CHIP_ERROR {
@@ -248,7 +371,7 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::RootCertsForFabric(EndpointI
     });
     ReturnErrorOnFailure(result);
 
-    List<const RootCertStructType> rootCertificatesList(rootCertificates.get(), count);
+    List<const RootCertStructType> rootCertificatesList(rootCertificates.Get(), count);
     return loadedCallback(rootCertificatesList);
 }
 
@@ -262,9 +385,8 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::FindRootCert(EndpointId matt
 
     ReturnErrorOnFailure(mCertificateTable.GetRootCertificateEntry(fabric, id, *certBuffer));
 
-    OwnedRootCertBuffer payload;
     TLSCertStruct::Type certStruct;
-    ReturnErrorOnFailure(payload.Populate(fabric, certBuffer->GetCert(), certStruct));
+    ReturnErrorOnFailure(BuildRootCertView(fabric, certBuffer->GetCert(), certStruct));
     return loadedCallback(certStruct);
 }
 
@@ -273,19 +395,24 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::LookupRootCertByFingerprint(
                                                                                 LoadedRootCertificateCallback loadedCallback) const
 {
     VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_IM_GLOBAL_STATUS(ConstraintError));
+    VerifyOrReturnError(fingerprint.size() == kSHA256_Hash_Length, CHIP_ERROR_NOT_FOUND);
 
     UniquePtr<InlineBufferedRootCert> certBuffer(New<InlineBufferedRootCert>());
     VerifyOrReturnError(certBuffer, CHIP_ERROR_NO_MEMORY);
     return mCertificateTable.IterateRootCertificates(fabric, *certBuffer, [&](auto & iterator) -> CHIP_ERROR {
         while (iterator.Next(certBuffer->GetCert()))
         {
+            const auto & cert = certBuffer->GetCert();
+            if (!cert.certificate.HasValue())
+            {
+                continue;
+            }
             bool match = false;
-            ReturnErrorOnFailure(FingerprintMatch(fingerprint, certBuffer->GetCert().certificate.Value(), match));
+            ReturnErrorOnFailure(FingerprintMatch(fingerprint, cert.certificate.Value(), match));
             if (match)
             {
-                OwnedRootCertBuffer payload;
                 TLSCertStruct::Type certStruct;
-                ReturnErrorOnFailure(payload.Populate(fabric, certBuffer->GetCert(), certStruct));
+                ReturnErrorOnFailure(BuildRootCertView(fabric, cert, certStruct));
                 return loadedCallback(certStruct);
             }
         }
@@ -297,6 +424,9 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::LookupRootCert(EndpointId ma
                                                                    const ByteSpan & certificate,
                                                                    LoadedRootCertificateCallback loadedCallback) const
 {
+    VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_IM_GLOBAL_STATUS(ConstraintError));
+    VerifyOrReturnError(!certificate.empty(), CHIP_ERROR_NOT_FOUND);
+
     std::array<uint8_t, kSHA256_Hash_Length> fingerprintPayload{};
     MutableByteSpan calculatedFingerprint(fingerprintPayload);
     ReturnErrorOnFailure(Hash_SHA256(certificate.data(), certificate.size(), fingerprintPayload.data()));
@@ -369,13 +499,13 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::LoadedClientCerts(EndpointId
     UniquePtr<InlineBufferedClientCert> certBuffer(New<InlineBufferedClientCert>());
     VerifyOrReturnError(certBuffer, CHIP_ERROR_NO_MEMORY);
 
-    OwnedClientCertBuffer payload;
+    ClientCertSpanView view;
     TLSClientCertificateDetailStruct::Type certStruct;
 
     return mCertificateTable.IterateClientCertificates(fabric, *certBuffer, [&](auto & iterator) -> CHIP_ERROR {
         while (iterator.Next(certBuffer->mCertWithKey))
         {
-            ReturnErrorOnFailure(payload.Populate(fabric, certBuffer->GetCert(), certStruct));
+            ReturnErrorOnFailure(view.Populate(fabric, certBuffer->GetCert(), certStruct));
             ReturnErrorOnFailure(loadedCallback(certStruct));
         }
         return CHIP_NO_ERROR;
@@ -396,9 +526,10 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::ClientCertsForFabric(Endpoin
     }
 
     UniquePtr<InlineBufferedClientCert> certBuffer(New<InlineBufferedClientCert>());
-    std::unique_ptr<OwnedClientCertBuffer[]> clientCertificatePayloads(new (std::nothrow) OwnedClientCertBuffer[numClientCerts]);
-    std::unique_ptr<ClientCertStructType[]> clientCertificates(new (std::nothrow) ClientCertStructType[numClientCerts]);
-    VerifyOrReturnError(certBuffer && clientCertificatePayloads && clientCertificates, CHIP_ERROR_NO_MEMORY);
+    PlatformArray<OwnedClientCertBuffer> clientCertificatePayloads;
+    PlatformArray<ClientCertStructType> clientCertificates;
+    VerifyOrReturnError(certBuffer && clientCertificatePayloads.Alloc(numClientCerts) && clientCertificates.Alloc(numClientCerts),
+                        CHIP_ERROR_NO_MEMORY);
 
     uint8_t count = 0;
     auto result   = mCertificateTable.IterateClientCertificates(fabric, *certBuffer, [&](auto & iterator) -> CHIP_ERROR {
@@ -413,7 +544,7 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::ClientCertsForFabric(Endpoin
     });
     ReturnErrorOnFailure(result);
 
-    List<const ClientCertStructType> clientCertificatesList(clientCertificates.get(), count);
+    List<const ClientCertStructType> clientCertificatesList(clientCertificates.Get(), count);
     return loadedCallback(clientCertificatesList);
 }
 
@@ -427,9 +558,9 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::FindClientCert(EndpointId ma
 
     ReturnErrorOnFailure(mCertificateTable.GetClientCertificateEntry(fabric, id, *certBuffer));
 
-    OwnedClientCertBuffer payload;
+    ClientCertSpanView view;
     TLSClientCertificateDetailStruct::Type certStruct;
-    ReturnErrorOnFailure(payload.Populate(fabric, certBuffer->GetCert(), certStruct));
+    ReturnErrorOnFailure(view.Populate(fabric, certBuffer->GetCert(), certStruct));
     return loadedCallback(certStruct);
 }
 
@@ -439,6 +570,7 @@ DefaultTLSCertificateManagementDelegate::LookupClientCertByFingerprint(EndpointI
                                                                        LoadedClientCertificateCallback loadedCallback) const
 {
     VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_IM_GLOBAL_STATUS(ConstraintError));
+    VerifyOrReturnError(fingerprint.size() == kSHA256_Hash_Length, CHIP_ERROR_NOT_FOUND);
 
     UniquePtr<InlineBufferedClientCert> certBuffer(New<InlineBufferedClientCert>());
     VerifyOrReturnError(certBuffer, CHIP_ERROR_NO_MEMORY);
@@ -447,7 +579,7 @@ DefaultTLSCertificateManagementDelegate::LookupClientCertByFingerprint(EndpointI
         while (iterator.Next(certBuffer->mCertWithKey))
         {
             const auto & cert = certBuffer->GetCert();
-            if (cert.clientCertificate.Value().IsNull())
+            if (!cert.clientCertificate.HasValue() || cert.clientCertificate.Value().IsNull())
             {
                 continue;
             }
@@ -455,9 +587,9 @@ DefaultTLSCertificateManagementDelegate::LookupClientCertByFingerprint(EndpointI
             ReturnErrorOnFailure(FingerprintMatch(fingerprint, cert.clientCertificate.Value().Value(), match));
             if (match)
             {
-                OwnedClientCertBuffer payload;
+                ClientCertSpanView view;
                 TLSClientCertificateDetailStruct::Type certStruct;
-                ReturnErrorOnFailure(payload.Populate(fabric, cert, certStruct));
+                ReturnErrorOnFailure(view.Populate(fabric, cert, certStruct));
                 return loadedCallback(certStruct);
             }
         }
@@ -469,6 +601,9 @@ CHIP_ERROR DefaultTLSCertificateManagementDelegate::LookupClientCert(EndpointId 
                                                                      const ByteSpan & certificate,
                                                                      LoadedClientCertificateCallback loadedCallback) const
 {
+    VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_IM_GLOBAL_STATUS(ConstraintError));
+    VerifyOrReturnError(!certificate.empty(), CHIP_ERROR_NOT_FOUND);
+
     std::array<uint8_t, kSHA256_Hash_Length> fingerprintPayload{};
     MutableByteSpan calculatedFingerprint(fingerprintPayload);
     ReturnErrorOnFailure(Hash_SHA256(certificate.data(), certificate.size(), fingerprintPayload.data()));

@@ -167,4 +167,80 @@ TEST_F(TestDefaultTLSClientManagementDelegate, RemoveFabricUsesClusterProviderAn
     EXPECT_EQ(countAfter, 0u);
 }
 
+TEST_F(TestDefaultTLSClientManagementDelegate, UpdatePreservesRefCountAndValidatesCollisionsAndLimits)
+{
+    constexpr FabricIndex kFabricB = 2;
+    const char * kHostA            = "cam-a.example.com";
+    const char * kHostB            = "cam-b.example.com";
+
+    Commands::ProvisionEndpoint::DecodableType req;
+    req.hostname = ByteSpan(reinterpret_cast<const uint8_t *>(kHostA), strlen(kHostA));
+    req.port     = 443;
+    req.caid     = 1;
+    req.ccdid.SetNonNull(7);
+    req.endpointID.SetNull();
+
+    uint16_t epIdA = 0;
+    ASSERT_TRUE(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, epIdA).IsSuccess());
+
+    // ClientCertCanBeRemoved blocks removal while referenced by an endpoint, and allows unreferenced IDs.
+    EXPECT_NE(mDelegate.ClientCertCanBeRemoved(kTestEndpoint, kFabricA, 7), CHIP_NO_ERROR);
+    EXPECT_SUCCESS(mDelegate.ClientCertCanBeRemoved(kTestEndpoint, kFabricA, 8));
+
+    // Duplicate hostname + port on same fabric fails with kEndpointAlreadyInstalled, but succeeds on another fabric.
+    uint16_t dupId = 0;
+    EXPECT_EQ(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, dupId),
+              ClusterStatusCode::ClusterSpecificFailure(TlsClientManagement::StatusCodeEnum::kEndpointAlreadyInstalled));
+    uint16_t epIdOtherFabric = 0;
+    ASSERT_TRUE(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricB, req, epIdOtherFabric).IsSuccess());
+
+    // Sentinel endpointID 0xFFFF must be rejected with ConstraintError.
+    req.endpointID.SetNonNull(kUndefinedTlsEndpointId);
+    EXPECT_EQ(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, dupId), ClusterStatusCode(Status::ConstraintError));
+
+    // Updating an existing endpoint must preserve its referenceCount so in-use endpoints stay protected.
+    ASSERT_SUCCESS(mDelegate.MutateEndpointReferenceCount(kTestEndpoint, kFabricA, epIdA, 3));
+    req.endpointID.SetNonNull(epIdA);
+    req.hostname       = ByteSpan(reinterpret_cast<const uint8_t *>(kHostB), strlen(kHostB));
+    req.port           = 8443;
+    uint16_t updatedId = 0;
+    ASSERT_TRUE(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, updatedId).IsSuccess());
+    EXPECT_EQ(updatedId, epIdA);
+
+    uint8_t refCount = 0;
+    ASSERT_SUCCESS(mDelegate.FindProvisionedEndpointByID(kTestEndpoint, kFabricA, epIdA, [&](auto & ep) -> CHIP_ERROR {
+        refCount = ep.referenceCount;
+        EXPECT_EQ(ep.port, 8443u);
+        EXPECT_TRUE(ep.hostname.data_equal(req.hostname));
+        return CHIP_NO_ERROR;
+    }));
+    EXPECT_EQ(refCount, 3u);
+    EXPECT_EQ(mDelegate.RemoveProvisionedEndpointByID(kTestEndpoint, kFabricA, epIdA), Status::InvalidInState);
+
+    // Table exhaustion returns ResourceExhausted.
+    req.endpointID.SetNull();
+    for (uint8_t i = 1; i < kMaxProvisionedTlsEndpoints; ++i)
+    {
+        req.port    = static_cast<uint16_t>(9000 + i);
+        uint16_t id = 0;
+        ASSERT_TRUE(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, id).IsSuccess());
+    }
+    req.port            = 9999;
+    uint16_t overflowId = 0;
+    EXPECT_EQ(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, overflowId), ClusterStatusCode(Status::ResourceExhausted));
+
+    // Operations after Finish() fail safely instead of dereferencing cleared storage.
+    mCluster->Shutdown(ClusterShutdownType::kClusterShutdown);
+    EXPECT_EQ(mDelegate.ForEachEndpoint(kTestEndpoint, kFabricA, [](auto &) { return CHIP_NO_ERROR; }), CHIP_ERROR_INCORRECT_STATE);
+    EXPECT_EQ(mDelegate.FindProvisionedEndpointByID(kTestEndpoint, kFabricA, epIdA, [](auto &) { return CHIP_NO_ERROR; }),
+              CHIP_ERROR_INCORRECT_STATE);
+    EXPECT_EQ(mDelegate.ProvisionEndpoint(kTestEndpoint, kFabricA, req, overflowId), ClusterStatusCode(Status::Failure));
+    EXPECT_EQ(mDelegate.RemoveProvisionedEndpointByID(kTestEndpoint, kFabricA, epIdA), Status::Failure);
+    EXPECT_EQ(mDelegate.RootCertCanBeRemoved(kTestEndpoint, kFabricA, 1), CHIP_ERROR_INCORRECT_STATE);
+    EXPECT_EQ(mDelegate.ClientCertCanBeRemoved(kTestEndpoint, kFabricA, 7), CHIP_ERROR_INCORRECT_STATE);
+    EXPECT_EQ(mDelegate.MutateEndpointReferenceCount(kTestEndpoint, kFabricA, epIdA, 1), CHIP_ERROR_INCORRECT_STATE);
+
+    ASSERT_SUCCESS(mCluster->Startup(*mClusterContext));
+}
+
 } // namespace

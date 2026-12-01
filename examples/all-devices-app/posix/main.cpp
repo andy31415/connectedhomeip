@@ -141,8 +141,7 @@ void RunApplication(AppMainLoopImplementation * mainLoop = nullptr)
     initParams.testEventTriggerDelegate = &sTestEventTriggerDelegate;
 
     RegisterDeviceFactoryOverrides(PosixDeviceFactory::GetInstance(), gTimerDelegate, Server::GetInstance().GetFabricTable(),
-                                   *Server::GetInstance().GetCASESessionManager(), initParams.persistentStorageDelegate,
-                                   gAudioManager);
+                                   initParams.persistentStorageDelegate, gAudioManager);
 
 #if CHIP_CONFIG_ENABLE_GROUPCAST
     // TODO(#72056): Once groupcast is enabled by default, this should not be dependent on the app argument.

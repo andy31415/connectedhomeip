@@ -252,10 +252,18 @@ CHIP_ERROR WebRTCProviderManager::HandleSolicitOffer(const OfferRequestArgs & ar
         outSession.videoStreams.SetValue(
             DataModel::List<const uint16_t>(storedArgs.videoStreams.data(), storedArgs.videoStreams.size()));
     }
+    else
+    {
+        outSession.videoStreams.ClearValue();
+    }
     if (!storedArgs.audioStreams.empty())
     {
         outSession.audioStreams.SetValue(
             DataModel::List<const uint16_t>(storedArgs.audioStreams.data(), storedArgs.audioStreams.size()));
+    }
+    else
+    {
+        outSession.audioStreams.ClearValue();
     }
 
     // Store SFrameConfig in Transport base class if provided for later use in frame encryption
@@ -483,10 +491,18 @@ CHIP_ERROR WebRTCProviderManager::HandleProvideOffer(const ProvideOfferRequestAr
         outSession.videoStreams.SetValue(
             DataModel::List<const uint16_t>(storedArgs.videoStreams.data(), storedArgs.videoStreams.size()));
     }
+    else
+    {
+        outSession.videoStreams.ClearValue();
+    }
     if (!storedArgs.audioStreams.empty())
     {
         outSession.audioStreams.SetValue(
             DataModel::List<const uint16_t>(storedArgs.audioStreams.data(), storedArgs.audioStreams.size()));
+    }
+    else
+    {
+        outSession.audioStreams.ClearValue();
     }
 
     // Store SFrameConfig in Transport base class if provided for later use in frame encryption
@@ -1079,7 +1095,7 @@ void WebRTCProviderManager::CleanupSession(uint16_t sessionId)
     // Remove from session maps
     mSessionIdMap.erase(ScopedNodeId(args.peerNodeId, args.fabricIndex));
 
-    // Remove the CurrentSessions entry before destroying the transport that backs its stream lists.
+    // Remove the CurrentSessions entry before destroying the transport.
     if (mWebRTCTransportProvider != nullptr)
     {
         mWebRTCTransportProvider->RemoveSession(sessionId);

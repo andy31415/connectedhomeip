@@ -145,8 +145,8 @@ protected:
                                   Clusters::WebRTCTransportRequestor::Commands::ICECandidates::Type & outCmd) const;
     void BuildEnd(const PendingRequest & request, Clusters::WebRTCTransportRequestor::Commands::End::Type & outCmd) const;
 
-    CHIP_ERROR InvokeOnSession(PendingRequest & request, CommandId commandId, const DataModel::EncodableToTLV & payload,
-                               Messaging::ExchangeManager & exchangeMgr, const SessionHandle & sessionHandle);
+    virtual CHIP_ERROR InvokeOnSession(PendingRequest & request, CommandId commandId, const DataModel::EncodableToTLV & payload,
+                                       Messaging::ExchangeManager & exchangeMgr, const SessionHandle & sessionHandle);
 
     std::unique_ptr<PendingRequest> TakeRequest(PendingRequest * request);
     const std::vector<std::unique_ptr<PendingRequest>> & PendingRequests() const { return mPendingRequests; }

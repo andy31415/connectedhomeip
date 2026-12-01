@@ -56,6 +56,7 @@ DeviceInstances::DeviceInstances(const Context & context) :
 
 CHIP_ERROR DeviceInstances::Startup(const std::vector<DeviceTypeParser::Entry> & deviceEntries)
 {
+    VerifyOrReturnError(!mRootNode.has_value(), CHIP_ERROR_INCORRECT_STATE);
     ReturnErrorOnFailure(mAttributePersistence.Init(&mContext.storageDelegate));
 
     bool enablePowerSource    = mContext.enablePowerSource;
@@ -130,7 +131,13 @@ CHIP_ERROR DeviceInstances::Startup(const std::vector<DeviceTypeParser::Entry> &
 
     mEndpointIdAllocator.emplace(GetReservedEndpointIds(deviceEntries));
     mEndpointIdAllocator->ForceNext(kRootEndpointId);
-    ReturnErrorOnFailure(mRootNode->RootDevice().Register(*mEndpointIdAllocator, mDataModelProvider));
+    CHIP_ERROR rootRegisterErr = mRootNode->RootDevice().Register(*mEndpointIdAllocator, mDataModelProvider);
+    if (rootRegisterErr != CHIP_NO_ERROR)
+    {
+        mRootNode.reset();
+        mEndpointIdAllocator.reset();
+        return rootRegisterErr;
+    }
 
     PosixDeviceFactory::GetInstance().Init(PosixDeviceFactory::Context{
         .groupDataProvider        = mContext.groupDataProvider,
@@ -147,6 +154,7 @@ CHIP_ERROR DeviceInstances::Startup(const std::vector<DeviceTypeParser::Entry> &
         .testEventTriggerDelegate = mContext.testEventTriggerDelegate,
         .identifyDelegate         = mContext.identifyDelegate,
         .deviceInfoProvider       = mContext.deviceInfoProvider,
+        .caseSessionManager       = caseSessionManager,
     });
     PosixDeviceFactory::ExecuteRegistrationHooks(mRootNode->RootDevice());
 

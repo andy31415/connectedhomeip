@@ -46,10 +46,28 @@ class WebRTCSessionStorage : public WebRTCSessionStruct
 public:
     explicit WebRTCSessionStorage(const WebRTCSessionStruct & session) { Assign(session); }
     WebRTCSessionStorage(const WebRTCSessionStorage & other) : WebRTCSessionStruct() { Assign(other); }
+    WebRTCSessionStorage(WebRTCSessionStorage && other) noexcept :
+        WebRTCSessionStruct(static_cast<const WebRTCSessionStruct &>(other)), mVideoStreams(std::move(other.mVideoStreams)),
+        mAudioStreams(std::move(other.mAudioStreams))
+    {
+        RebindStreamLists();
+    }
 
     WebRTCSessionStorage & operator=(const WebRTCSessionStorage & other)
     {
         Assign(other);
+        return *this;
+    }
+
+    WebRTCSessionStorage & operator=(WebRTCSessionStorage && other) noexcept
+    {
+        if (this != &other)
+        {
+            static_cast<WebRTCSessionStruct &>(*this) = static_cast<const WebRTCSessionStruct &>(other);
+            mVideoStreams                             = std::move(other.mVideoStreams);
+            mAudioStreams                             = std::move(other.mAudioStreams);
+            RebindStreamLists();
+        }
         return *this;
     }
 
@@ -61,6 +79,7 @@ public:
 
 private:
     void Assign(const WebRTCSessionStruct & session);
+    void RebindStreamLists() noexcept;
 
     std::vector<uint16_t> mVideoStreams;
     std::vector<uint16_t> mAudioStreams;

@@ -47,7 +47,7 @@ constexpr std::array<uint8_t, 1> kSupportedBitDepths          = { 16 };
 
 } // namespace
 
-namespace detail {
+namespace LoggingCameraInternal {
 
 CHIP_ERROR NullPeerConnectionFactory::Create(const SessionConfig & config, WebRTC::PeerConnection::Events & events,
                                              std::unique_ptr<WebRTC::PeerConnection> & outPeerConnection)
@@ -56,16 +56,17 @@ CHIP_ERROR NullPeerConnectionFactory::Create(const SessionConfig & config, WebRT
     return CHIP_ERROR_NOT_IMPLEMENTED;
 }
 
-} // namespace detail
+} // namespace LoggingCameraInternal
 
 Camera::Config LoggingCamera::DefaultConfig()
 {
     Config config;
-    config.features                     = BitFlags<Feature>(Feature::kVideo, Feature::kAudio, Feature::kSnapshot);
-    config.maxConcurrentEncoders        = 1;
-    config.maxEncodedPixelRate          = static_cast<uint32_t>(kDefaultWidth) * kDefaultHeight * kDefaultFrameRate;
-    config.videoSensorParams            = { kDefaultWidth, kDefaultHeight, kDefaultFrameRate, MakeOptional(kDefaultFrameRate) };
-    config.minViewPort                  = { kDefaultMinViewportWidth, kDefaultMinViewportHeight };
+    config.features                        = BitFlags<Feature>(Feature::kVideo, Feature::kAudio, Feature::kSnapshot);
+    config.maxConcurrentEncoders           = 1;
+    config.maxEncodedPixelRate             = static_cast<uint32_t>(kDefaultWidth) * kDefaultHeight * kDefaultFrameRate;
+    config.videoSensorParams               = { kDefaultWidth, kDefaultHeight, kDefaultFrameRate, NullOptional };
+    config.minViewPort                     = { kDefaultMinViewportWidth, kDefaultMinViewportHeight };
+    config.defaultAttributeValues.viewport = { 0, 0, kDefaultWidth, kDefaultHeight };
     config.rateDistortionTradeOffPoints = { { VideoCodecEnum::kH264, { kDefaultWidth, kDefaultHeight }, kDefaultMinBitRate } };
     config.maxContentBufferSize         = kDefaultMaxContentBufferSize;
     config.microphoneCapabilities       = { 1, Span<const AudioCodecEnum>(kSupportedAudioCodecs),

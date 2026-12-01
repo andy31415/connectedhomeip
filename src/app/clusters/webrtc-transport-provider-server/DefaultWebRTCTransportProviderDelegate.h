@@ -116,6 +116,8 @@ public:
 
 private:
     static constexpr size_t kMaxBufferedRemoteCandidates = 64;
+    static constexpr size_t kMaxBufferedLocalCandidates  = 64;
+    static constexpr size_t kMaxPendingEndSessions       = 16;
 
     enum class SessionState : uint8_t
     {
@@ -221,6 +223,7 @@ private:
 
         bool localDescriptionSent            = false;
         bool hasRemoteDescription            = false;
+        bool receivedRemoteAnswer            = false;
         bool streamsAcquired                 = false;
         bool deferSignalDispatch             = false;
         WebRTCEndReasonEnum pendingEndReason = WebRTCEndReasonEnum::kOutOfResources;
@@ -244,13 +247,16 @@ private:
     void OnSessionTimeout(uint16_t sessionId);
     void OnPendingEndTimerFired(uint16_t sessionId);
     void OnSignalTimerFired(uint16_t sessionId);
-    void StartDeferredOffer(Session & session);
+    void StartDeferredOffer(uint16_t sessionId);
 
     void SendLocalDescription(uint16_t sessionId, WebRTC::SdpType type, CharSpan sdp);
-    void FlushPendingCandidates(Session & session);
-    CHIP_ERROR FlushPendingRemoteCandidates(Session & session);
+    void FlushPendingCandidates(uint16_t sessionId);
+    CHIP_ERROR FlushPendingRemoteCandidates(uint16_t sessionId);
     void SendSingleCandidate(const Session & session, const WebRTC::IceCandidate & candidate);
     void CleanupSession(uint16_t sessionId);
+
+    size_t ActiveSessionCount() const;
+    size_t PendingEndSessionCount() const;
 
     template <typename Predicate>
     void EndSessionsMatching(Predicate && predicate, WebRTCEndReasonEnum reason);

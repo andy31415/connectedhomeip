@@ -542,4 +542,120 @@ TEST_F(TestDefaultCameraAVStreamManagementDelegate, PersistentStreamsRestartOnSt
     ASSERT_SUCCESS(mCluster.Startup(mTester.GetServerClusterContext()));
 }
 
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, FailedRestoreKeepsStreamsAllocatedAndDeallocatable)
+{
+    auto vRes = mTester.Invoke(Commands::VideoStreamAllocate::Id, MakeVideoAllocReq());
+    ASSERT_TRUE(vRes.IsSuccess());
+    ASSERT_TRUE(vRes.response.has_value());
+    uint16_t videoId = vRes.response->videoStreamID;
+
+    Commands::AudioStreamAllocate::Type aReq;
+    aReq.streamUsage  = StreamUsageEnum::kLiveView;
+    aReq.audioCodec   = AudioCodecEnum::kOpus;
+    aReq.channelCount = 1;
+    aReq.sampleRate   = 48000;
+    aReq.bitRate      = 32000;
+    aReq.bitDepth     = 24;
+    auto aRes         = mTester.Invoke(Commands::AudioStreamAllocate::Id, aReq);
+    ASSERT_TRUE(aRes.IsSuccess());
+    ASSERT_TRUE(aRes.response.has_value());
+    uint16_t audioId = aRes.response->audioStreamID;
+
+    mCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
+
+    // Simulate media controller start failures on boot restore.
+    FakeCameraMediaController failingMedia;
+    failingMedia.startVideoResult = CHIP_ERROR_INTERNAL;
+    failingMedia.startAudioResult = CHIP_ERROR_INTERNAL;
+    DefaultCameraAVStreamManagementDelegate restartedDelegate(failingMedia, MakeDelegateConfig());
+    CameraAVStreamManagementCluster restartedCluster(MakeClusterArgs(restartedDelegate));
+    ClusterTester restartedTester(restartedCluster);
+    ASSERT_SUCCESS(restartedCluster.Startup(mTester.GetServerClusterContext()));
+
+    // Streams stay synchronized as allocated and can still be deallocated without calling Stop* on unstarted streams.
+    Commands::VideoStreamDeallocate::Type vDealloc;
+    vDealloc.videoStreamID = videoId;
+    EXPECT_TRUE(restartedTester.Invoke(Commands::VideoStreamDeallocate::Id, vDealloc).IsSuccess());
+    EXPECT_TRUE(failingMedia.stoppedVideoStreamIds.empty());
+
+    Commands::AudioStreamDeallocate::Type aDealloc;
+    aDealloc.audioStreamID = audioId;
+    EXPECT_TRUE(restartedTester.Invoke(Commands::AudioStreamDeallocate::Id, aDealloc).IsSuccess());
+    EXPECT_TRUE(failingMedia.stoppedAudioStreamIds.empty());
+
+    restartedCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
+    ASSERT_SUCCESS(mCluster.Startup(mTester.GetServerClusterContext()));
+}
+
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, SnapshotCapAndNarrowingRollbackAndStopFailure)
+{
+    // Allocate up to CHIP_CONFIG_MAX_NUM_CAMERA_SNAPSHOT_STREAMS distinct snapshot streams (varying quality so none reuse).
+    uint16_t firstStreamId = 0;
+    for (size_t i = 0; i < CHIP_CONFIG_MAX_NUM_CAMERA_SNAPSHOT_STREAMS; ++i)
+    {
+        Commands::SnapshotStreamAllocate::Type sReq;
+        sReq.imageCodec    = ImageCodecEnum::kJpeg;
+        sReq.maxFrameRate  = 30;
+        sReq.minResolution = { 320, 240 };
+        sReq.maxResolution = { 1280, 720 };
+        sReq.quality       = static_cast<uint8_t>(10 + i);
+        auto res           = mTester.Invoke(Commands::SnapshotStreamAllocate::Id, sReq);
+        ASSERT_TRUE(res.IsSuccess());
+        ASSERT_TRUE(res.response.has_value());
+        if (i == 0)
+        {
+            firstStreamId = res.response->snapshotStreamID;
+        }
+    }
+
+    // One more distinct snapshot stream must hit ResourceExhausted.
+    Commands::SnapshotStreamAllocate::Type extraReq;
+    extraReq.imageCodec    = ImageCodecEnum::kJpeg;
+    extraReq.maxFrameRate  = 30;
+    extraReq.minResolution = { 320, 240 };
+    extraReq.maxResolution = { 1280, 720 };
+    extraReq.quality       = static_cast<uint8_t>(10 + CHIP_CONFIG_MAX_NUM_CAMERA_SNAPSHOT_STREAMS);
+    EXPECT_EQ(mTester.Invoke(Commands::SnapshotStreamAllocate::Id, extraReq).GetStatusCode(),
+              ClusterStatusCode(Status::ResourceExhausted));
+
+    // Snapshot narrowing restart failure triggers best-effort rollback and returns Failure.
+    mMediaController.startSnapshotResult = CHIP_ERROR_INTERNAL;
+    Commands::SnapshotStreamAllocate::Type narrowReq;
+    narrowReq.imageCodec    = ImageCodecEnum::kJpeg;
+    narrowReq.maxFrameRate  = 30;
+    narrowReq.minResolution = { 320, 240 };
+    narrowReq.maxResolution = { 640, 480 };
+    narrowReq.quality       = 10;
+    EXPECT_EQ(mTester.Invoke(Commands::SnapshotStreamAllocate::Id, narrowReq).GetStatusCode(), ClusterStatusCode(Status::Failure));
+    mMediaController.startSnapshotResult = CHIP_NO_ERROR;
+
+    // Stop failure keeps snapshot stream allocated.
+    mMediaController.stopSnapshotResult = CHIP_ERROR_INTERNAL;
+    Commands::SnapshotStreamDeallocate::Type deallocReq;
+    deallocReq.snapshotStreamID = firstStreamId;
+    EXPECT_EQ(mTester.Invoke(Commands::SnapshotStreamDeallocate::Id, deallocReq).GetStatusCode(),
+              ClusterStatusCode(Status::Failure));
+    mMediaController.stopSnapshotResult = CHIP_NO_ERROR;
+    EXPECT_TRUE(mTester.Invoke(Commands::SnapshotStreamDeallocate::Id, deallocReq).IsSuccess());
+}
+
+TEST_F(TestDefaultCameraAVStreamManagementDelegate, ValidateConfigurationRejectsInvalidDefaultBounds)
+{
+    FakeCameraMediaController media;
+    DefaultCameraAVStreamManagementDelegate delegate(media, MakeDelegateConfig());
+
+    auto badMicArgs                                      = MakeClusterArgs(delegate);
+    badMicArgs.defaultAttributeValues.microphoneMinLevel = 50;
+    badMicArgs.defaultAttributeValues.microphoneMaxLevel = 40;
+    CameraAVStreamManagementCluster badMicCluster(std::move(badMicArgs));
+    EXPECT_EQ(badMicCluster.Startup(mTester.GetServerClusterContext()), CHIP_ERROR_INVALID_ARGUMENT);
+
+    auto badRotArgs = MakeClusterArgs(delegate);
+    badRotArgs.features.Set(Feature::kImageControl);
+    badRotArgs.optionalAttrs.Set(OptionalAttribute::kImageRotation);
+    badRotArgs.defaultAttributeValues.imageRotation = 360;
+    CameraAVStreamManagementCluster badRotCluster(std::move(badRotArgs));
+    EXPECT_EQ(badRotCluster.Startup(mTester.GetServerClusterContext()), CHIP_ERROR_INVALID_ARGUMENT);
+}
+
 } // namespace

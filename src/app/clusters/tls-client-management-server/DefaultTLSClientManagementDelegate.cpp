@@ -25,7 +25,7 @@
 #include <lib/support/PersistentData.h>
 #include <lib/support/logging/CHIPLogging.h>
 
-#include <new>
+#include <cstring>
 
 using namespace chip;
 using namespace chip::app;
@@ -226,7 +226,7 @@ template <>
 void DefaultSerializer<TlsEndpointId, TLSClientManagementDelegate::EndpointStructType>::Clear(
     TLSClientManagementDelegate::EndpointStructType & data)
 {
-    new (&data) TLSClientManagementDelegate::EndpointStructType();
+    data = {};
 }
 
 } // namespace chip::app::Storage
@@ -241,7 +241,12 @@ CHIP_ERROR DefaultTLSClientManagementDelegate::Init(PersistentStorageDelegate & 
 {
     mStorage = &storage;
     mProvisioned.SetEndpoint(mEndpointId);
-    return mProvisioned.Init(storage);
+    CHIP_ERROR err = mProvisioned.Init(storage);
+    if (err != CHIP_NO_ERROR)
+    {
+        mStorage = nullptr;
+    }
+    return err;
 }
 
 void DefaultTLSClientManagementDelegate::Finish()
@@ -254,6 +259,7 @@ CHIP_ERROR DefaultTLSClientManagementDelegate::ForEachEndpoint(EndpointId matter
                                                                LoadedEndpointCallback callback)
 {
     VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_ERROR_INTERNAL);
+    VerifyOrReturnError(mStorage != nullptr, CHIP_ERROR_INCORRECT_STATE);
 
     UniquePtr<BufferedEndpoint> endpoint(New<BufferedEndpoint>());
     VerifyOrReturnError(endpoint, CHIP_ERROR_NO_MEMORY);
@@ -267,24 +273,14 @@ CHIP_ERROR DefaultTLSClientManagementDelegate::ForEachEndpoint(EndpointId matter
     });
 }
 
-CHIP_ERROR DefaultTLSClientManagementDelegate::GetEndpointId(FabricIndex fabric, uint16_t & id)
-{
-    VerifyOrReturnError(mStorage != nullptr, CHIP_ERROR_INCORRECT_STATE);
-
-    UniquePtr<GlobalEndpointData> globalData(New<GlobalEndpointData>(mEndpointId));
-    VerifyOrReturnError(globalData, CHIP_ERROR_NO_MEMORY);
-    ReturnErrorOnFailure(globalData->Load(mStorage));
-    ReturnErrorOnFailure(globalData->GetNextId(fabric, id));
-
-    return globalData->Save(mStorage);
-}
-
 ClusterStatusCode DefaultTLSClientManagementDelegate::ProvisionEndpoint(
     EndpointId matterEndpoint, FabricIndex fabric,
     const TlsClientManagement::Commands::ProvisionEndpoint::DecodableType & provisionReq, uint16_t & endpointID)
 {
     VerifyOrReturnValue(matterEndpoint == mEndpointId, ClusterStatusCode(Status::ConstraintError));
-    VerifyOrReturnValue(mStorage != nullptr, ClusterStatusCode(Status::ConstraintError));
+    VerifyOrReturnValue(mStorage != nullptr, ClusterStatusCode(Status::Failure));
+    VerifyOrReturnValue(provisionReq.endpointID.IsNull() || provisionReq.endpointID.Value() != kUndefinedTlsEndpointId,
+                        ClusterStatusCode(Status::ConstraintError));
 
     uint16_t numInFabric = 0;
 
@@ -309,6 +305,8 @@ ClusterStatusCode DefaultTLSClientManagementDelegate::ProvisionEndpoint(
     });
     VerifyOrReturnValue(entryCheck == CHIP_NO_ERROR, installedCheck);
 
+    UniquePtr<GlobalEndpointData> newGlobalData;
+    uint8_t existingRefCount = 0;
     if (provisionReq.endpointID.IsNull())
     {
         VerifyOrReturnValue(mTLSClientManagementCluster != nullptr, ClusterStatusCode(Status::Failure));
@@ -316,17 +314,22 @@ ClusterStatusCode DefaultTLSClientManagementDelegate::ProvisionEndpoint(
                             ClusterStatusCode(Status::ResourceExhausted));
         EndpointSerializer::Clear(endpoint->mEndpoint);
 
+        newGlobalData.reset(New<GlobalEndpointData>(mEndpointId));
+        VerifyOrReturnValue(newGlobalData, ClusterStatusCode(Status::ResourceExhausted));
+        ReturnValueOnFailure(newGlobalData->Load(mStorage), ClusterStatusCode(Status::Failure));
+
         uint16_t nextId = 0;
-        ReturnValueOnFailure(GetEndpointId(fabric, nextId), ClusterStatusCode(Status::ResourceExhausted));
+        ReturnValueOnFailure(newGlobalData->GetNextId(fabric, nextId), ClusterStatusCode(Status::ResourceExhausted));
         endpoint->mEndpoint.endpointID = nextId;
-        endpointID                     = endpoint->mEndpoint.endpointID;
+        endpointID                     = nextId;
     }
     else
     {
         TlsEndpointId localId(provisionReq.endpointID.Value());
         ReturnValueOnFailure(mProvisioned.GetTableEntry(fabric, localId, endpoint->mEndpoint, endpoint->mBuffer),
                              ClusterStatusCode(Status::NotFound));
-        endpointID = provisionReq.endpointID.Value();
+        existingRefCount = endpoint->mEndpoint.referenceCount;
+        endpointID       = provisionReq.endpointID.Value();
     }
 
     auto & endpointStruct         = endpoint->mEndpoint;
@@ -334,7 +337,7 @@ ClusterStatusCode DefaultTLSClientManagementDelegate::ProvisionEndpoint(
     endpointStruct.port           = provisionReq.port;
     endpointStruct.caid           = provisionReq.caid;
     endpointStruct.ccdid          = provisionReq.ccdid;
-    endpointStruct.referenceCount = 0;
+    endpointStruct.referenceCount = existingRefCount;
     endpointStruct.SetFabricIndex(fabric);
 
     TlsEndpointId localId(endpointID);
@@ -345,6 +348,16 @@ ClusterStatusCode DefaultTLSClientManagementDelegate::ProvisionEndpoint(
     }
     VerifyOrReturnValue(saveErr == CHIP_NO_ERROR, ClusterStatusCode(Status::Failure));
 
+    if (newGlobalData)
+    {
+        CHIP_ERROR globalSaveErr = newGlobalData->Save(mStorage);
+        if (globalSaveErr != CHIP_NO_ERROR)
+        {
+            LogErrorOnFailure(mProvisioned.RemoveTableEntry(fabric, localId));
+            return ClusterStatusCode(Status::Failure);
+        }
+    }
+
     return ClusterStatusCode(Status::Success);
 }
 
@@ -352,6 +365,7 @@ CHIP_ERROR DefaultTLSClientManagementDelegate::FindProvisionedEndpointByID(Endpo
                                                                            uint16_t endpointID, LoadedEndpointCallback callback)
 {
     VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_ERROR_INTERNAL);
+    VerifyOrReturnError(mStorage != nullptr, CHIP_ERROR_INCORRECT_STATE);
 
     TlsEndpointId localId(endpointID);
     UniquePtr<BufferedEndpoint> endpoint(New<BufferedEndpoint>());
@@ -364,7 +378,7 @@ Status DefaultTLSClientManagementDelegate::RemoveProvisionedEndpointByID(Endpoin
                                                                          uint16_t endpointID)
 {
     VerifyOrReturnValue(matterEndpoint == mEndpointId, Status::ConstraintError);
-    VerifyOrReturnValue(mStorage != nullptr, Status::ConstraintError);
+    VerifyOrReturnValue(mStorage != nullptr, Status::Failure);
 
     UniquePtr<BufferedEndpoint> endpoint(New<BufferedEndpoint>());
     VerifyOrReturnValue(endpoint, Status::ResourceExhausted);
@@ -387,6 +401,7 @@ Status DefaultTLSClientManagementDelegate::RemoveProvisionedEndpointByID(Endpoin
 CHIP_ERROR DefaultTLSClientManagementDelegate::RootCertCanBeRemoved(EndpointId matterEndpoint, FabricIndex fabric, Tls::TLSCAID id)
 {
     VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_ERROR_INTERNAL);
+    VerifyOrReturnError(mStorage != nullptr, CHIP_ERROR_INCORRECT_STATE);
 
     UniquePtr<BufferedEndpoint> endpoint(New<BufferedEndpoint>());
     VerifyOrReturnError(endpoint, CHIP_ERROR_NO_MEMORY);
@@ -404,6 +419,7 @@ CHIP_ERROR DefaultTLSClientManagementDelegate::ClientCertCanBeRemoved(EndpointId
                                                                       Tls::TLSCCDID id)
 {
     VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_ERROR_INTERNAL);
+    VerifyOrReturnError(mStorage != nullptr, CHIP_ERROR_INCORRECT_STATE);
 
     UniquePtr<BufferedEndpoint> endpoint(New<BufferedEndpoint>());
     VerifyOrReturnError(endpoint, CHIP_ERROR_NO_MEMORY);
@@ -427,8 +443,8 @@ void DefaultTLSClientManagementDelegate::RemoveFabric(FabricIndex fabric)
     ReturnAndLogOnFailure(mProvisioned.RemoveFabric(*provider, fabric), AppServer, "Failure clearing TLS endpoints for fabric");
 
     UniquePtr<GlobalEndpointData> globalData(New<GlobalEndpointData>(mEndpointId));
-    VerifyOrReturn(globalData);
-    ReturnOnFailure(globalData->Load(mStorage));
+    VerifyOrReturn(globalData, ChipLogError(AppServer, "Failed to allocate GlobalEndpointData on fabric removal"));
+    ReturnAndLogOnFailure(globalData->Load(mStorage), AppServer, "Failed to load GlobalEndpointData on fabric removal");
 
     // Not having endpoint data for a fabric is not an error; the fabric may never
     // have had TLS endpoints provisioned.
@@ -440,7 +456,7 @@ CHIP_ERROR DefaultTLSClientManagementDelegate::MutateEndpointReferenceCount(Endp
                                                                             uint16_t endpointID, int8_t delta)
 {
     VerifyOrReturnError(matterEndpoint == mEndpointId, CHIP_ERROR_INTERNAL);
-    VerifyOrReturnError(mStorage != nullptr, CHIP_ERROR_INTERNAL);
+    VerifyOrReturnError(mStorage != nullptr, CHIP_ERROR_INCORRECT_STATE);
 
     UniquePtr<BufferedEndpoint> endpoint(New<BufferedEndpoint>());
     VerifyOrReturnError(endpoint, CHIP_ERROR_NO_MEMORY);
@@ -457,6 +473,16 @@ CHIP_ERROR DefaultTLSClientManagementDelegate::MutateEndpointReferenceCount(Endp
         VerifyOrReturnError(updated <= UINT8_MAX, CHIP_ERROR_INVALID_ARGUMENT);
         endpoint->mEndpoint.referenceCount = static_cast<uint8_t>(updated);
     }
+
+    // Copy hostname out of endpoint->mBuffer before SetTableEntry reuses mBuffer for serialization.
+    uint8_t hostnameCopy[kSpecMaxHostname];
+    const size_t hostnameLen = endpoint->mEndpoint.hostname.size();
+    VerifyOrReturnError(hostnameLen <= sizeof(hostnameCopy), CHIP_ERROR_BUFFER_TOO_SMALL);
+    if (hostnameLen > 0)
+    {
+        memcpy(hostnameCopy, endpoint->mEndpoint.hostname.data(), hostnameLen);
+    }
+    endpoint->mEndpoint.hostname = ByteSpan(hostnameCopy, hostnameLen);
 
     return mProvisioned.SetTableEntry(fabric, localId, endpoint->mEndpoint, endpoint->mBuffer);
 }

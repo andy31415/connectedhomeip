@@ -29,7 +29,7 @@
 namespace chip {
 namespace app {
 
-namespace detail {
+namespace LoggingCameraInternal {
 
 class NullPeerConnectionFactory : public WebRTC::PeerConnectionFactory
 {
@@ -44,13 +44,13 @@ struct LoggingCameraBackends
     NullPeerConnectionFactory peerFactory;
 };
 
-} // namespace detail
+} // namespace LoggingCameraInternal
 
 /**
  * @brief Logging implementation of Camera using the default SDK AVSM and WebRTC
  *        provider delegates with LoggingCameraMediaController and a stub peer factory.
  */
-class LoggingCamera : private detail::LoggingCameraBackends, public Camera
+class LoggingCamera : private LoggingCameraInternal::LoggingCameraBackends, public Camera
 {
 public:
     struct Context

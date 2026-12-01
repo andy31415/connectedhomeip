@@ -139,12 +139,12 @@ void SanitizeLocalAnswerSdp(std::string & sdp)
         current.lines.push_back(std::move(line));
     }
 
-    std::vector<std::string> activeMids;
+    std::vector<std::string> rejectedMids;
     for (const auto & sec : sections)
     {
-        if (!sec.rejected && !sec.mid.empty())
+        if (sec.rejected && !sec.mid.empty())
         {
-            activeMids.push_back(sec.mid);
+            rejectedMids.push_back(sec.mid);
         }
     }
 
@@ -154,12 +154,34 @@ void SanitizeLocalAnswerSdp(std::string & sdp)
     {
         if (line.rfind("a=group:BUNDLE", 0) == 0)
         {
-            if (activeMids.empty())
+            std::vector<std::string> keptMids;
+            size_t pos = strlen("a=group:BUNDLE");
+            while (pos < line.size())
+            {
+                while (pos < line.size() && line[pos] == ' ')
+                {
+                    ++pos;
+                }
+                const size_t start = pos;
+                while (pos < line.size() && line[pos] != ' ')
+                {
+                    ++pos;
+                }
+                if (pos > start)
+                {
+                    std::string token = line.substr(start, pos - start);
+                    if (std::find(rejectedMids.begin(), rejectedMids.end(), token) == rejectedMids.end())
+                    {
+                        keptMids.push_back(std::move(token));
+                    }
+                }
+            }
+            if (keptMids.empty())
             {
                 continue;
             }
             out += "a=group:BUNDLE";
-            for (const auto & mid : activeMids)
+            for (const auto & mid : keptMids)
             {
                 out += ' ';
                 out += mid;
@@ -439,6 +461,22 @@ CHIP_ERROR Esp32PeerConnection::OpenPeer(esp_peer_role_t role)
 void Esp32PeerConnection::EnqueueSignalingOp(SignalingOp op)
 {
     std::lock_guard<std::mutex> lock(mSignalingQueueMutex);
+    if (op.kind == SignalingOp::Kind::kCandidate)
+    {
+        size_t queuedCandidates = 0;
+        for (const auto & existing : mSignalingQueue)
+        {
+            if (existing.kind == SignalingOp::Kind::kCandidate)
+            {
+                ++queuedCandidates;
+            }
+        }
+        if (queuedCandidates >= kMaxPendingCandidates)
+        {
+            ChipLogDetail(Camera, "Esp32PeerConnection[%u]: Signaling candidate queue full, dropping candidate", mSessionId);
+            return;
+        }
+    }
     mSignalingQueue.push_back(std::move(op));
 }
 
@@ -652,7 +690,14 @@ void Esp32PeerConnection::OnVideoFrame(uint32_t ptsMs, const uint8_t * data, siz
 
 void Esp32PeerConnection::LoopTaskEntry(void * arg)
 {
-    static_cast<Esp32PeerConnection *>(arg)->RunPeerLoop();
+    auto * self = static_cast<Esp32PeerConnection *>(arg);
+    self->RunPeerLoop();
+    // Suspend only after RunPeerLoop() returns so all C++ stack locals have been destroyed before vTaskDelete().
+    if (self->mLoopDoneSem != nullptr)
+    {
+        xSemaphoreGive(self->mLoopDoneSem);
+    }
+    vTaskSuspend(nullptr);
 }
 
 void Esp32PeerConnection::RunPeerLoop()
@@ -751,12 +796,6 @@ void Esp32PeerConnection::RunPeerLoop()
     {
         esp_peer_disconnect(mPeer);
     }
-
-    if (mLoopDoneSem != nullptr)
-    {
-        xSemaphoreGive(mLoopDoneSem);
-    }
-    vTaskSuspend(nullptr);
 }
 
 void Esp32PeerConnection::OnPeerConnectedOnMatterThread()
@@ -825,8 +864,8 @@ int Esp32PeerConnection::HandlePeerState(esp_peer_state_t state, void * ctx)
 int Esp32PeerConnection::HandlePeerMsg(esp_peer_msg_t * msg, void * ctx)
 {
     auto * rawState = static_cast<CallbackState *>(ctx);
-    if (msg == nullptr || msg->data == nullptr || msg->size <= 0 || rawState == nullptr ||
-        rawState->closed.load(std::memory_order_acquire))
+    if (msg == nullptr || (msg->type != ESP_PEER_MSG_TYPE_SDP && msg->type != ESP_PEER_MSG_TYPE_CANDIDATE) ||
+        msg->data == nullptr || msg->size <= 0 || rawState == nullptr || rawState->closed.load(std::memory_order_acquire))
     {
         return 0;
     }

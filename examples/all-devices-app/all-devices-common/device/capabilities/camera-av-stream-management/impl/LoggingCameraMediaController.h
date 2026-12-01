@@ -57,9 +57,17 @@ public:
     std::optional<uint16_t> GetActiveVideoFrameRate() const override;
 
 private:
+    struct ActiveVideoStream
+    {
+        uint16_t streamId;
+        uint16_t maxFrameRate;
+    };
+
+    void UpdateActiveVideoFps();
+
     const char * mLogTag;
     const bool mSnapshotOnly;
-    std::vector<uint16_t> mActiveVideoStreams;
+    std::vector<ActiveVideoStream> mActiveVideoStreams;
     uint16_t mActiveVideoFps = 0;
 };
 

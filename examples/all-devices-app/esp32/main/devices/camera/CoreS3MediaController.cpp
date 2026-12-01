@@ -136,6 +136,15 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
         session.Close();
         return CHIP_ERROR_INTERNAL;
     }
+    if (fmt.fmt.pix.width != CoreS3MediaController::kVideoWidth || fmt.fmt.pix.height != CoreS3MediaController::kVideoHeight ||
+        fmt.fmt.pix.pixelformat != V4L2_PIX_FMT_YUYV)
+    {
+        ChipLogError(Camera, "CoreS3MediaController: unexpected V4L2 format %lux%lu fourcc=0x%08lx",
+                     static_cast<unsigned long>(fmt.fmt.pix.width), static_cast<unsigned long>(fmt.fmt.pix.height),
+                     static_cast<unsigned long>(fmt.fmt.pix.pixelformat));
+        session.Close();
+        return CHIP_ERROR_INTERNAL;
+    }
 
     struct v4l2_requestbuffers req = {};
     req.count                      = kV4l2BufferCount;
@@ -161,6 +170,13 @@ CHIP_ERROR OpenV4l2YuyvDevice(V4l2DeviceSession & session, const char * devicePa
         {
             ChipLogError(Camera, "CoreS3MediaController: VIDIOC_QUERYBUF(%lu) failed: errno=%d", static_cast<unsigned long>(i),
                          errno);
+            session.Close();
+            return CHIP_ERROR_INTERNAL;
+        }
+        if (buf.length < CoreS3MediaController::kYuyvFrameBytes)
+        {
+            ChipLogError(Camera, "CoreS3MediaController: V4L2 buffer %lu too small (%lu < %u)", static_cast<unsigned long>(i),
+                         static_cast<unsigned long>(buf.length), static_cast<unsigned int>(CoreS3MediaController::kYuyvFrameBytes));
             session.Close();
             return CHIP_ERROR_INTERNAL;
         }
@@ -527,7 +543,14 @@ void CoreS3MediaController::StopCaptureTaskLocked()
 
 void CoreS3MediaController::CaptureTaskEntry(void * arg)
 {
-    static_cast<CoreS3MediaController *>(arg)->RunCaptureLoop();
+    auto * self = static_cast<CoreS3MediaController *>(arg);
+    self->RunCaptureLoop();
+    // Suspend only after RunCaptureLoop() returns so all C++ stack locals have been destroyed before vTaskDelete().
+    if (self->mCaptureDoneSem != nullptr)
+    {
+        xSemaphoreGive(self->mCaptureDoneSem);
+    }
+    vTaskSuspend(nullptr);
 }
 
 void CoreS3MediaController::RunCaptureLoop()
@@ -535,6 +558,7 @@ void CoreS3MediaController::RunCaptureLoop()
     V4l2DeviceSession v4l2;
     esp_h264_enc_handle_t encoder      = nullptr;
     esp_h264_enc_param_sw_handle_t prm = nullptr;
+    bool encoderOpened                 = false;
     uint8_t * rawYuyvBuf               = nullptr;
     uint8_t * encodedBuf               = nullptr;
     uint32_t rawYuyvBufSize            = 0;
@@ -543,7 +567,11 @@ void CoreS3MediaController::RunCaptureLoop()
     auto cleanup = [&]() {
         if (encoder != nullptr)
         {
-            esp_h264_enc_close(encoder);
+            if (encoderOpened)
+            {
+                esp_h264_enc_close(encoder);
+                encoderOpened = false;
+            }
             esp_h264_enc_del(encoder);
             encoder = nullptr;
         }
@@ -560,13 +588,11 @@ void CoreS3MediaController::RunCaptureLoop()
         v4l2.Close();
     };
 
-    auto failInitAndPark = [&](CHIP_ERROR err) {
+    auto failInit = [&](CHIP_ERROR err) {
         cleanup();
         mCaptureInitError = err;
         mCaptureRunning.store(false, std::memory_order_release);
         xSemaphoreGive(mCaptureInitSem);
-        xSemaphoreGive(mCaptureDoneSem);
-        vTaskSuspend(nullptr);
     };
 
     rawYuyvBuf = static_cast<uint8_t *>(esp_h264_aligned_malloc(16, 1, kYuyvFrameBytes, &rawYuyvBufSize, ESP_H264_MEM_SPIRAM));
@@ -574,7 +600,7 @@ void CoreS3MediaController::RunCaptureLoop()
     if (rawYuyvBuf == nullptr || encodedBuf == nullptr)
     {
         ChipLogError(Camera, "CoreS3MediaController: Failed to allocate PSRAM video buffers");
-        failInitAndPark(CHIP_ERROR_NO_MEMORY);
+        failInit(CHIP_ERROR_NO_MEMORY);
         return;
     }
 
@@ -598,18 +624,20 @@ void CoreS3MediaController::RunCaptureLoop()
         esp_h264_enc_sw_get_param_hd(encoder, &prm) != ESP_H264_ERR_OK || esp_h264_enc_open(encoder) != ESP_H264_ERR_OK)
     {
         ChipLogError(Camera, "CoreS3MediaController: Failed to open H.264 SW encoder");
-        failInitAndPark(CHIP_ERROR_INTERNAL);
+        failInit(CHIP_ERROR_INTERNAL);
         return;
     }
+    encoderOpened = true;
 
+    CHIP_ERROR v4l2Err = CHIP_NO_ERROR;
     {
         std::lock_guard<std::mutex> camLock(mCameraMutex);
-        CHIP_ERROR v4l2Err = OpenV4l2YuyvDevice(v4l2, GetCameraDevicePath());
-        if (v4l2Err != CHIP_NO_ERROR)
-        {
-            failInitAndPark(v4l2Err);
-            return;
-        }
+        v4l2Err = OpenV4l2YuyvDevice(v4l2, GetCameraDevicePath());
+    }
+    if (v4l2Err != CHIP_NO_ERROR)
+    {
+        failInit(v4l2Err);
+        return;
     }
 
     mCaptureInitError = CHIP_NO_ERROR;
@@ -633,7 +661,8 @@ void CoreS3MediaController::RunCaptureLoop()
             continue;
         }
 
-        const bool frameOk        = (buf.flags & V4L2_BUF_FLAG_DONE) != 0 && buf.bytesused >= kYuyvFrameBytes;
+        const bool frameOk = (buf.flags & V4L2_BUF_FLAG_DONE) != 0 && buf.bytesused >= kYuyvFrameBytes &&
+            buf.index < v4l2.buffers.size() && v4l2.buffers[buf.index] != nullptr && v4l2.lengths[buf.index] >= kYuyvFrameBytes;
         const bool privacyBlocked = mPrivacyBlocked.load(std::memory_order_acquire);
         const int64_t nowUs       = esp_timer_get_time();
         const bool shouldEncode   = frameOk && !privacyBlocked && (nowUs >= nextEncodeUs);
@@ -687,7 +716,7 @@ void CoreS3MediaController::RunCaptureLoop()
             }
         }
 
-        nextEncodeUs = std::max(nextEncodeUs + intervalUs, nowUs);
+        nextEncodeUs = (nowUs >= nextEncodeUs + intervalUs) ? (nowUs + intervalUs) : (nextEncodeUs + intervalUs);
 
         {
             std::lock_guard<std::mutex> sinksLock(mSinksMutex);
@@ -695,6 +724,11 @@ void CoreS3MediaController::RunCaptureLoop()
             {
                 continue;
             }
+        }
+
+        if (mPrivacyBlocked.load(std::memory_order_acquire))
+        {
+            continue;
         }
 
         // OpenH264 SW encoder returns ESP_H264_ERR_UNSUPPORTED for esp_h264_enc_force_idr();
@@ -724,7 +758,10 @@ void CoreS3MediaController::RunCaptureLoop()
                 esp_h264_enc_set_gop(prm, normalGop);
                 forcedIdrGop = false;
             }
-            DispatchVideoFrame(static_cast<uint32_t>(nowUs / 1000), outFrame.raw_data.buffer, outFrame.length, isIdr);
+            if (!mPrivacyBlocked.load(std::memory_order_acquire))
+            {
+                DispatchVideoFrame(static_cast<uint32_t>(nowUs / 1000), outFrame.raw_data.buffer, outFrame.length, isIdr);
+            }
         }
         else
         {
@@ -742,9 +779,6 @@ void CoreS3MediaController::RunCaptureLoop()
         std::lock_guard<std::mutex> camLock(mCameraMutex);
         cleanup();
     }
-
-    xSemaphoreGive(mCaptureDoneSem);
-    vTaskSuspend(nullptr);
 }
 
 CHIP_ERROR CoreS3MediaController::CaptureSingleYuyvFrame(uint8_t * destBuf, size_t destSize)
@@ -795,7 +829,8 @@ CHIP_ERROR CoreS3MediaController::CaptureSingleYuyvFrame(uint8_t * destBuf, size
             break;
         }
 
-        const bool valid = (buf.flags & V4L2_BUF_FLAG_DONE) != 0 && buf.bytesused >= kYuyvFrameBytes;
+        const bool valid = (buf.flags & V4L2_BUF_FLAG_DONE) != 0 && buf.bytesused >= kYuyvFrameBytes &&
+            buf.index < v4l2.buffers.size() && v4l2.buffers[buf.index] != nullptr && v4l2.lengths[buf.index] >= kYuyvFrameBytes;
         if (attempt >= 1 && valid)
         {
             memcpy(destBuf, v4l2.buffers[buf.index], kYuyvFrameBytes);
@@ -860,8 +895,9 @@ CHIP_ERROR CoreS3MediaController::CaptureSnapshot(std::optional<uint16_t> stream
         {
             if (jpeg_enc_set_quality(enc, kFallbackJpegQuality) == JPEG_ERR_OK)
             {
-                jpegStatus = jpeg_enc_process(enc, alignedYuyv, static_cast<int>(kYuyvFrameBytes), jpegOut,
-                                              static_cast<int>(kOutBufSize), &jpegBytes);
+                cfg.quality = kFallbackJpegQuality;
+                jpegStatus  = jpeg_enc_process(enc, alignedYuyv, static_cast<int>(kYuyvFrameBytes), jpegOut,
+                                               static_cast<int>(kOutBufSize), &jpegBytes);
             }
         }
         jpeg_enc_close(enc);

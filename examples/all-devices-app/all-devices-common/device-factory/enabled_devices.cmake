@@ -310,15 +310,23 @@ if(CONFIG_ALL_DEVICES_ENABLE_CAMERA)
     set(ALL_DEVICES_ENABLE_CAMERA 1)
 endif()
 
+if(ALL_DEVICES_ENABLE_CAMERA OR ALL_DEVICES_ENABLE_SNAPSHOT_CAMERA)
+    list(APPEND ALL_DEVICES_DEVICE_SOURCES
+        "${ALL_DEVICES_COMMON_DIR}/device/capabilities/camera-av-stream-management/impl/LoggingCameraMediaController.cpp"
+    )
+endif()
+
 if(ALL_DEVICES_ENABLE_CAMERA)
     list(APPEND ALL_DEVICES_DEVICE_SOURCES
         "${ALL_DEVICES_COMMON_DIR}/device/types/camera/Camera.cpp"
+        "${ALL_DEVICES_COMMON_DIR}/device/types/camera/impl/LoggingCamera.cpp"
     )
 endif()
 
 if(ALL_DEVICES_ENABLE_SNAPSHOT_CAMERA)
     list(APPEND ALL_DEVICES_DEVICE_SOURCES
         "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/SnapshotCamera.cpp"
+        "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/impl/LoggingSnapshotCamera.cpp"
     )
 endif()
 

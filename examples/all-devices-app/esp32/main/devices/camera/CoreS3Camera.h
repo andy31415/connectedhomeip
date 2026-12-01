@@ -28,7 +28,7 @@
 
 namespace chip::app {
 
-namespace detail {
+namespace CoreS3CameraInternal {
 
 struct CoreS3CameraBackends
 {
@@ -36,13 +36,13 @@ struct CoreS3CameraBackends
     Esp32PeerConnectionFactory peerFactory{ mediaController };
 };
 
-} // namespace detail
+} // namespace CoreS3CameraInternal
 
 /**
  * @brief M5Stack CoreS3 Matter Camera device composing CoreS3MediaController and
  *        Esp32PeerConnectionFactory onto the standard Camera device type.
  */
-class CoreS3Camera : private detail::CoreS3CameraBackends, public Camera
+class CoreS3Camera : private CoreS3CameraInternal::CoreS3CameraBackends, public Camera
 {
 public:
     struct Context

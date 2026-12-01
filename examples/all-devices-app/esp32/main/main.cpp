@@ -303,6 +303,26 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
     };
 
 #if CONFIG_ALL_DEVICES_ENABLE_CAMERA
+    {
+        auto & deviceFactory = AppDeviceFactory::GetInstance();
+        if (gDeviceType != "*" && gDeviceType != "aggregator" && (gDeviceType.empty() || !deviceFactory.IsValidDevice(gDeviceType)))
+        {
+            std::string fallback;
+            for (const auto & dev : deviceFactory.SupportedDeviceTypes())
+            {
+                if (dev != "aggregator" && dev != "bridged-node")
+                {
+                    fallback = dev;
+                    break;
+                }
+            }
+            if (fallback.empty())
+            {
+                fallback = deviceFactory.GetDefaultDevice();
+            }
+            SetActiveDeviceType(std::move(fallback));
+        }
+    }
     const bool enableCameraRootFeatures = (gDeviceType == "camera" || gDeviceType == "*" || gDeviceType == "aggregator");
     using CameraRootNode                = RootNodeWith<WifiFeature, PowerSourceFeature, TimeSynchronizationFeature, TlsFeature>;
     gRootNode                           = std::make_unique<CameraRootNode>(

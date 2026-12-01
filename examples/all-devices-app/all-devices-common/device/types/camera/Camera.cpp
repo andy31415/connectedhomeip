@@ -64,9 +64,15 @@ void Camera::DetachDefaultDelegates()
     }
     if (mDefaultWebRTCDelegate.has_value())
     {
-        mDefaultWebRTCDelegate->Shutdown();
+        // Clear cluster pointers before Shutdown() so teardown after provider.Shutdown()
+        // cannot dereference a cleared cluster ServerClusterContext.
         mDefaultWebRTCDelegate->SetWebRTCTransportProvider(nullptr);
         mDefaultWebRTCDelegate->SetAvsmCluster(nullptr);
+        mDefaultWebRTCDelegate->Shutdown();
+    }
+    if (mRequestorClient.has_value())
+    {
+        mRequestorClient->CancelAll();
     }
 }
 
@@ -110,7 +116,7 @@ CHIP_ERROR Camera::Register(chip::EndpointId endpoint, CodeDrivenDataModelProvid
         webrtcDelegate = &*mDefaultWebRTCDelegate;
     }
 
-    VerifyOrReturnError(avsmDelegate != nullptr && webrtcDelegate != nullptr, CHIP_ERROR_INCORRECT_STATE);
+    VerifyOrDie(avsmDelegate != nullptr && webrtcDelegate != nullptr);
 
     mCameraAVStreamMgmtCluster.Create(CameraAVStreamManagementCluster::InitArguments{
         .delegate                     = *avsmDelegate,
@@ -135,7 +141,7 @@ CHIP_ERROR Camera::Register(chip::EndpointId endpoint, CodeDrivenDataModelProvid
     });
     mWebRTCProviderCluster.Create(endpoint, *webrtcDelegate, mFabricTable);
 
-    // Wire cross-cluster links before AddCluster() so Startup() sees valid pointers if provider is already running.
+    // Wire cross-cluster links before AddEndpoint() so Startup() sees valid pointers if provider is already running.
     if (mDefaultWebRTCDelegate.has_value() && mDefaultAvsmDelegate.has_value())
     {
         mDefaultWebRTCDelegate->SetAvsmCluster(&mCameraAVStreamMgmtCluster.Cluster());

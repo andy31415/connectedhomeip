@@ -29,6 +29,8 @@ namespace Clusters {
 
 /// Persistent delegate for `TLSCertificateManagementCluster`, backed by an
 /// injected `Tls::CertificateTable` without global singletons or ZAP dependencies.
+///
+/// The caller must ensure `certificateTable` outlives this delegate.
 class DefaultTLSCertificateManagementDelegate : public TLSCertificateManagementDelegate
 {
 public:

@@ -75,7 +75,11 @@ public:
     explicit DefaultTLSClientManagementDelegate(EndpointId endpointId = kRootEndpointId) : mEndpointId(endpointId) {}
     ~DefaultTLSClientManagementDelegate() override = default;
 
-    void SetEndpoint(EndpointId endpointId) { mEndpointId = endpointId; }
+    void SetEndpoint(EndpointId endpointId)
+    {
+        mEndpointId = endpointId;
+        mProvisioned.SetEndpoint(endpointId);
+    }
 
     CHIP_ERROR Init(PersistentStorageDelegate & storage) override;
     void Finish() override;
@@ -102,8 +106,6 @@ public:
                                             int8_t delta) override;
 
 private:
-    CHIP_ERROR GetEndpointId(FabricIndex fabric, uint16_t & id);
-
     Tls::TlsEndpointTable mProvisioned;
     PersistentStorageDelegate * mStorage = nullptr;
     EndpointId mEndpointId               = kRootEndpointId;

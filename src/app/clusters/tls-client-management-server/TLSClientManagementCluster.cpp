@@ -201,6 +201,11 @@ TLSClientManagementCluster::HandleProvisionEndpoint(CommandHandler & commandHand
         return Status::ConstraintError;
     }
 
+    if (!req.endpointID.IsNull() && req.endpointID.Value() > kMaxTlsEndpointId)
+    {
+        return Status::ConstraintError;
+    }
+
     auto fabric = commandHandler.GetAccessingFabricIndex();
     if (mCertificateTable.HasRootCertificateEntry(fabric, req.caid) != CHIP_NO_ERROR)
     {

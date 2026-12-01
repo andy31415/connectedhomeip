@@ -18,6 +18,9 @@
 
 #pragma once
 
+#include <app_config/enabled_devices.h>
+
+#if ALL_DEVICES_ENABLE_CAMERA
 #include <app/clusters/camera-av-stream-management-server/CameraAVStreamManagementCluster.h>
 #include <lvgl.h>
 
@@ -33,3 +36,4 @@ CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent,
                                             Clusters::CameraAvStreamManagement::CameraAVStreamManagementCluster & cluster);
 
 } // namespace chip::app
+#endif // ALL_DEVICES_ENABLE_CAMERA

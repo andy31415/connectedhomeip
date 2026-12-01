@@ -40,21 +40,21 @@ Camera::Config CoreS3Camera::DefaultConfig()
 {
     const uint16_t width   = CoreS3MediaController::kVideoWidth;
     const uint16_t height  = CoreS3MediaController::kVideoHeight;
-    const uint16_t fps     = CoreS3MediaController::kTargetFps;
     const uint32_t bitrate = CoreS3MediaController::kTargetBitrate;
     const uint32_t minRate = bitrate >= 100000 ? 100000 : bitrate;
-    // Account for a video stream up to sensor maxFPS plus a concurrent encoded snapshot stream.
+    // Account for a video stream up to sensor maxFPS plus headroom for concurrent snapshot capture.
     const uint32_t maxPixelRate = static_cast<uint32_t>(width) * height * CoreS3MediaController::kSensorFps * 2;
 
     Config config;
-    config.features                     = BitFlags<Feature>(Feature::kVideo, Feature::kSnapshot, Feature::kPrivacy);
-    config.maxConcurrentEncoders        = 1;
-    config.maxEncodedPixelRate          = maxPixelRate;
-    config.videoSensorParams            = { width, height, CoreS3MediaController::kSensorFps, MakeOptional(fps) };
-    config.minViewPort                  = { width, height };
-    config.rateDistortionTradeOffPoints = { { VideoCodecEnum::kH264, { width, height }, minRate } };
-    config.maxContentBufferSize         = kMaxContentBufferSize;
-    config.snapshotCapabilities         = {
+    config.features                        = BitFlags<Feature>(Feature::kVideo, Feature::kSnapshot, Feature::kPrivacy);
+    config.maxConcurrentEncoders           = 1;
+    config.maxEncodedPixelRate             = maxPixelRate;
+    config.videoSensorParams               = { width, height, CoreS3MediaController::kSensorFps, NullOptional };
+    config.minViewPort                     = { width, height };
+    config.defaultAttributeValues.viewport = { 0, 0, width, height };
+    config.rateDistortionTradeOffPoints    = { { VideoCodecEnum::kH264, { width, height }, minRate } };
+    config.maxContentBufferSize            = kMaxContentBufferSize;
+    config.snapshotCapabilities            = {
         { { width, height }, CoreS3MediaController::kSensorFps, ImageCodecEnum::kJpeg, false, MakeOptional(false) }
     };
     config.maxNetworkBandwidth   = kMaxNetworkBandwidth;
@@ -81,7 +81,7 @@ Camera::Config CoreS3Camera::DefaultConfig()
     snapshotTemplate.minResolution    = { width, height };
     snapshotTemplate.maxResolution    = { width, height };
     snapshotTemplate.quality          = CONFIG_ALL_DEVICES_CAMERA_JPEG_QUALITY;
-    snapshotTemplate.encodedPixels    = true;
+    snapshotTemplate.encodedPixels    = false;
     snapshotTemplate.hardwareEncoder  = false;
     config.availableSnapshotStreams.push_back(snapshotTemplate);
 

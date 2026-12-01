@@ -51,8 +51,15 @@ namespace app {
 /// a feature has no clusters of its own (only extra device types / client
 /// clusters, like OTA Requestor), its Register/Unregister methods are no-ops.
 ///
-/// The composite device-type array and client-cluster array are assembled by
-/// `RootNodeWith` at compile time via `aggregate::ConcatArrays`.
+/// Features that can be enabled or disabled at runtime may additionally expose:
+///
+///   bool IsEnabled() const;
+///   Span<const DataModel::DeviceTypeEntry> ExtraDeviceTypes() const;
+///   Span<const ClusterId>                  ExtraClientClusters() const;
+///
+/// `RootNodeWith` sizes its storage from `kExtraDeviceTypes` / `kExtraClientClusters`
+/// at compile time and populates active entries at runtime only when `IsEnabled()`
+/// returns true (defaulting to enabled if `IsEnabled()` is not provided).
 
 namespace aggregate {
 

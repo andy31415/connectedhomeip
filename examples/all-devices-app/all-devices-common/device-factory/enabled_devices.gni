@@ -335,6 +335,7 @@ template("enabled_devices_buildconfig_header") {
                            ])
 
     defines = []
+    _effective_enabled_devices = []
 
     foreach(_available_device, _available_devices) {
       _enabled = _all_devices_all_enabled
@@ -350,12 +351,15 @@ template("enabled_devices_buildconfig_header") {
           _enabled = true
         }
       }
+      if (_enabled) {
+        _effective_enabled_devices += [ _available_device[0] ]
+      }
       _name = _available_device[1]
       defines += [ "ALL_DEVICES_ENABLE_${_name}=${_enabled}" ]
     }
 
     # Validate that every entry in all_devices_default_devices is a known
-    # device type, and (when a subset is enabled) also actually enabled.
+    # device type and is enabled in this build (including desktop-only defaults).
     foreach(_requested, all_devices_default_devices) {
       _found = false
       foreach(_available_device, _available_devices) {
@@ -368,19 +372,17 @@ template("enabled_devices_buildconfig_header") {
                  "\"${_requested}\". See _available_devices in " +
                  "enabled_devices.gni for the accepted values.")
 
-      if (!_all_devices_all_enabled) {
-        _also_enabled = false
-        foreach(_device, all_devices_enabled_devices) {
-          if (_device == _requested) {
-            _also_enabled = true
-          }
+      _also_enabled = false
+      foreach(_device, _effective_enabled_devices) {
+        if (_device == _requested) {
+          _also_enabled = true
         }
-        assert(_also_enabled,
-               "all_devices_default_devices entry \"${_requested}\" is not " +
-                   "present in all_devices_enabled_devices; it would not be " +
-                   "registered in the DeviceFactory and could not be " +
-                   "instantiated.")
       }
+      assert(_also_enabled,
+             "all_devices_default_devices entry \"${_requested}\" is not " +
+                 "enabled in this build; add it to " +
+                 "all_devices_enabled_devices so it is registered in the " +
+                 "DeviceFactory.")
     }
 
     # Compile-time CSV + count of the default device set, consumed by

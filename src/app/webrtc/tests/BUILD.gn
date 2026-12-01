@@ -25,7 +25,6 @@ chip_test_suite("tests") {
   cflags = [ "-Wconversion" ]
 
   public_deps = [
-    "${chip_root}/src/app/webrtc:peer-connection",
     "${chip_root}/src/app/webrtc:requestor-client",
     "${chip_root}/src/lib/core:string-builder-adapters",
     "${chip_root}/src/lib/support",

@@ -17,6 +17,8 @@
  */
 
 #include "WebRTCTransportProviderClusterWidget.h"
+
+#if ALL_DEVICES_ENABLE_CAMERA
 #include "DisplayBoard.h"
 #include "DisplayNotificationHub.h"
 #include "Ui.h"
@@ -24,6 +26,7 @@
 #include <clusters/WebRTCTransportProvider/AttributeIds.h>
 #include <clusters/WebRTCTransportProvider/Ids.h>
 #include <lib/support/StringBuilder.h>
+#include <lib/support/logging/CHIPLogging.h>
 #include <platform/CHIPDeviceLayer.h>
 
 #include <atomic>
@@ -66,9 +69,9 @@ void UpdateWebRTCDisplayLocked(const WebRTCWidgetState & state)
     {
         const size_t vCount = session.videoStreams.HasValue() ? session.videoStreams.Value().size() : 0;
         const size_t aCount = session.audioStreams.HasValue() ? session.audioStreams.Value().size() : 0;
-        details.AddFormat("%ss#%u  peer 0x%llX  V:%u A:%u", details.Empty() ? "" : "\n", static_cast<unsigned int>(session.id),
-                          static_cast<unsigned long long>(session.peerNodeID), static_cast<unsigned int>(vCount),
-                          static_cast<unsigned int>(aCount));
+        details.AddFormat("%ss#%u  peer 0x" ChipLogFormatX64 "  V:%u A:%u", details.Empty() ? "" : "\n",
+                          static_cast<unsigned int>(session.id), ChipLogValueX64(session.peerNodeID),
+                          static_cast<unsigned int>(vCount), static_cast<unsigned int>(aCount));
     }
     lv_label_set_text(state.sessionsLabel, details.c_str());
 }
@@ -104,7 +107,11 @@ lv_obj_t * CreateWebRTCTransportProviderClusterWidget(lv_obj_t * parent, WebRTCT
     lv_obj_set_style_pad_hor(card, 10, LV_PART_MAIN);
     lv_obj_set_style_pad_ver(card, 6, LV_PART_MAIN);
     lv_obj_set_style_pad_row(card, 4, LV_PART_MAIN);
-    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+#if LVGL_VERSION_MAJOR > 9 || (LVGL_VERSION_MAJOR == 9 && LVGL_VERSION_MINOR >= 6)
+    lv_obj_set_scrollable(card, false);
+#else
+    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+#endif
 
     lv_obj_t * statusLabel = lv_label_create(card);
     lv_obj_set_style_text_font(statusLabel, Ui::BodyFont(), LV_PART_MAIN);
@@ -169,3 +176,4 @@ lv_obj_t * CreateWebRTCTransportProviderClusterWidget(lv_obj_t * parent, WebRTCT
 }
 
 } // namespace chip::app
+#endif // ALL_DEVICES_ENABLE_CAMERA

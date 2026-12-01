@@ -47,6 +47,16 @@ LoggingCameraMediaController::LoggingCameraMediaController(const char * logTag, 
     mLogTag(logTag), mSnapshotOnly(snapshotOnly)
 {}
 
+void LoggingCameraMediaController::UpdateActiveVideoFps()
+{
+    uint16_t maxFps = 0;
+    for (const auto & active : mActiveVideoStreams)
+    {
+        maxFps = std::max(maxFps, active.maxFrameRate);
+    }
+    mActiveVideoFps = maxFps;
+}
+
 CHIP_ERROR LoggingCameraMediaController::StartVideoStream(const VideoStreamStruct & stream)
 {
     if (mSnapshotOnly)
@@ -54,11 +64,17 @@ CHIP_ERROR LoggingCameraMediaController::StartVideoStream(const VideoStreamStruc
         return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
     }
 
-    if (std::find(mActiveVideoStreams.begin(), mActiveVideoStreams.end(), stream.videoStreamID) == mActiveVideoStreams.end())
+    auto it = std::find_if(mActiveVideoStreams.begin(), mActiveVideoStreams.end(),
+                           [id = stream.videoStreamID](const ActiveVideoStream & entry) { return entry.streamId == id; });
+    if (it != mActiveVideoStreams.end())
     {
-        mActiveVideoStreams.push_back(stream.videoStreamID);
+        it->maxFrameRate = stream.maxFrameRate;
     }
-    mActiveVideoFps = stream.maxFrameRate;
+    else
+    {
+        mActiveVideoStreams.push_back({ stream.videoStreamID, stream.maxFrameRate });
+    }
+    UpdateActiveVideoFps();
 
     ChipLogProgress(AppServer, "%s: Started video stream %u (%ux%u @ %ufps)", mLogTag, stream.videoStreamID,
                     stream.maxResolution.width, stream.maxResolution.height, stream.maxFrameRate);
@@ -72,12 +88,10 @@ CHIP_ERROR LoggingCameraMediaController::StopVideoStream(uint16_t streamId)
         return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
     }
 
-    mActiveVideoStreams.erase(std::remove(mActiveVideoStreams.begin(), mActiveVideoStreams.end(), streamId),
+    mActiveVideoStreams.erase(std::remove_if(mActiveVideoStreams.begin(), mActiveVideoStreams.end(),
+                                             [streamId](const ActiveVideoStream & entry) { return entry.streamId == streamId; }),
                               mActiveVideoStreams.end());
-    if (mActiveVideoStreams.empty())
-    {
-        mActiveVideoFps = 0;
-    }
+    UpdateActiveVideoFps();
 
     ChipLogProgress(AppServer, "%s: Stopped video stream %u", mLogTag, streamId);
     return CHIP_NO_ERROR;
@@ -142,6 +156,11 @@ CHIP_ERROR LoggingCameraMediaController::CaptureSnapshot(std::optional<uint16_t>
 CHIP_ERROR LoggingCameraMediaController::OnVideoStreamModified(uint16_t streamId, std::optional<bool> watermarkEnabled,
                                                                std::optional<bool> osdEnabled)
 {
+    if (mSnapshotOnly)
+    {
+        return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE;
+    }
+
     ChipLogProgress(AppServer, "%s: Modified video stream %u", mLogTag, streamId);
     return CHIP_NO_ERROR;
 }

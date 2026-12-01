@@ -146,7 +146,7 @@ To update or validate this list manually, follow these steps:
 | 100       | PM1 Concentration Measurement                              | 1068 (0x042C) | Yes                | Yes                 | Instance of Concentration Measurement                |
 | 101       | PM10 Concentration Measurement                             | 1069 (0x042D) | Yes                | Yes                 | Instance of Concentration Measurement                |
 | 102       | PM2.5 Concentration Measurement                            | 1066 (0x042A) | Yes                | Yes                 | Instance of Concentration Measurement                |
-| 103       | Power Source                                               | 47 (0x002F)   | Yes                | Yes                 | root-node (camera, snapshot-camera)                  |
+| 103       | Power Source                                               | 47 (0x002F)   | Yes                | Yes                 | power-source, root-node (camera, snapshot-camera)    |
 | 104       | Power Source Configuration                                 | 46 (0x002E)   | No                 | No                  |                                                      |
 | 105       | Power Topology                                             | 156 (0x009C)  | Yes                | Yes                 |                                                      |
 | 106       | Pressure Measurement                                       | 1027 (0x0403) | Yes                | Yes                 |                                                      |

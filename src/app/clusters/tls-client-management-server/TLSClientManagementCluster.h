@@ -65,6 +65,7 @@ public:
 
     EndpointId GetEndpointId() const { return mPath.mEndpointId; }
 
+    /// Returns the active DataModel::Provider while the cluster is started, or nullptr otherwise.
     DataModel::Provider * GetDataModelProvider() const
     {
         return DefaultServerCluster::mContext != nullptr ? &DefaultServerCluster::mContext->provider : nullptr;

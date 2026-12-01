@@ -56,7 +56,7 @@ DefaultCameraAVStreamManagementDelegate::DefaultCameraAVStreamManagementDelegate
     mAudioStreams.reserve(config.availableAudioStreams.size());
     for (const auto & stream : config.availableAudioStreams)
     {
-        mAudioStreams.push_back({ stream, false });
+        mAudioStreams.push_back({ stream, false, false });
     }
 }
 
@@ -247,14 +247,6 @@ Status DefaultCameraAVStreamManagementDelegate::VideoStreamModify(uint16_t strea
                              err.Format());
                 return err.IsIMStatus() ? StatusIB(err).mStatus : Status::Failure;
             }
-            if (waterMarkEnabled.HasValue())
-            {
-                entry.params.watermarkEnabled = waterMarkEnabled;
-            }
-            if (osdEnabled.HasValue())
-            {
-                entry.params.OSDEnabled = osdEnabled;
-            }
             return Status::Success;
         }
     }
@@ -268,11 +260,14 @@ Status DefaultCameraAVStreamManagementDelegate::VideoStreamDeallocate(uint16_t s
     {
         if (entry.params.videoStreamID == streamID && entry.isAllocated)
         {
-            CHIP_ERROR err = mMediaController.StopVideoStream(streamID);
-            if (err != CHIP_NO_ERROR)
+            if (entry.isStarted)
             {
-                ChipLogError(Camera, "AVSM delegate: StopVideoStream(%u) failed: %" CHIP_ERROR_FORMAT, streamID, err.Format());
-                return Status::Failure;
+                CHIP_ERROR err = mMediaController.StopVideoStream(streamID);
+                if (err != CHIP_NO_ERROR)
+                {
+                    ChipLogError(Camera, "AVSM delegate: StopVideoStream(%u) failed: %" CHIP_ERROR_FORMAT, streamID, err.Format());
+                    return Status::Failure;
+                }
             }
             entry.isAllocated = false;
             entry.isStarted   = false;
@@ -323,6 +318,7 @@ Status DefaultCameraAVStreamManagementDelegate::AudioStreamAllocate(const AudioS
             return Status::Failure;
         }
         entry.isAllocated = true;
+        entry.isStarted   = true;
         outStreamID       = entry.params.audioStreamID;
         return Status::Success;
     }
@@ -336,13 +332,17 @@ Status DefaultCameraAVStreamManagementDelegate::AudioStreamDeallocate(uint16_t s
     {
         if (entry.params.audioStreamID == streamID && entry.isAllocated)
         {
-            CHIP_ERROR err = mMediaController.StopAudioStream(streamID);
-            if (err != CHIP_NO_ERROR)
+            if (entry.isStarted)
             {
-                ChipLogError(Camera, "AVSM delegate: StopAudioStream(%u) failed: %" CHIP_ERROR_FORMAT, streamID, err.Format());
-                return Status::Failure;
+                CHIP_ERROR err = mMediaController.StopAudioStream(streamID);
+                if (err != CHIP_NO_ERROR)
+                {
+                    ChipLogError(Camera, "AVSM delegate: StopAudioStream(%u) failed: %" CHIP_ERROR_FORMAT, streamID, err.Format());
+                    return Status::Failure;
+                }
             }
             entry.isAllocated = false;
+            entry.isStarted   = false;
             return Status::Success;
         }
     }
@@ -356,6 +356,7 @@ CHIP_ERROR DefaultCameraAVStreamManagementDelegate::AllocateNextSnapshotStreamId
     VerifyOrReturnError(cluster != nullptr, CHIP_ERROR_INCORRECT_STATE);
 
     const auto & allocatedSnapshots = cluster->GetAllocatedSnapshotStreams();
+    VerifyOrReturnError(allocatedSnapshots.size() < CHIP_CONFIG_MAX_NUM_CAMERA_SNAPSHOT_STREAMS, CHIP_ERROR_NO_MEMORY);
     auto isUsed                     = [&](uint16_t id) {
         return std::any_of(allocatedSnapshots.begin(), allocatedSnapshots.end(),
                            [id](const SnapshotStreamStruct & s) { return s.snapshotStreamID == id; });
@@ -584,23 +585,42 @@ Status DefaultCameraAVStreamManagementDelegate::CaptureSnapshot(DataModel::Nulla
 
 void DefaultCameraAVStreamManagementDelegate::NotifyLoadedPrivacyAttributes()
 {
-    mMediaController.OnAttributeChanged(Attributes::SoftLivestreamPrivacyModeEnabled::Id);
-    mMediaController.OnAttributeChanged(Attributes::SoftRecordingPrivacyModeEnabled::Id);
-    mMediaController.OnAttributeChanged(Attributes::HardPrivacyModeOn::Id);
-
     auto * cluster = GetCameraAVStreamManagementCluster();
     if (cluster == nullptr)
     {
         return;
     }
 
+    const bool hasPrivacy     = cluster->HasFeature(Feature::kPrivacy);
+    const bool hasHardPrivacy = cluster->SupportsOptAttr(OptionalAttribute::kHardPrivacyModeOn);
+    if (!hasPrivacy && !hasHardPrivacy)
+    {
+        return;
+    }
+
+    if (hasPrivacy)
+    {
+        mMediaController.OnAttributeChanged(Attributes::SoftLivestreamPrivacyModeEnabled::Id);
+        mMediaController.OnAttributeChanged(Attributes::SoftRecordingPrivacyModeEnabled::Id);
+    }
+    if (hasHardPrivacy)
+    {
+        mMediaController.OnAttributeChanged(Attributes::HardPrivacyModeOn::Id);
+    }
+
     mMediaController.OnPrivacyModeChanged(BuildPrivacyState(*cluster));
 
     if (mPrivacyObserver != nullptr)
     {
-        mPrivacyObserver->OnSoftLivestreamPrivacyModeChanged(cluster->GetSoftLivestreamPrivacyModeEnabled());
-        mPrivacyObserver->OnSoftRecordingPrivacyModeChanged(cluster->GetSoftRecordingPrivacyModeEnabled());
-        mPrivacyObserver->OnHardPrivacyModeChanged(cluster->GetHardPrivacyModeOn());
+        if (hasPrivacy)
+        {
+            mPrivacyObserver->OnSoftLivestreamPrivacyModeChanged(cluster->GetSoftLivestreamPrivacyModeEnabled());
+            mPrivacyObserver->OnSoftRecordingPrivacyModeChanged(cluster->GetSoftRecordingPrivacyModeEnabled());
+        }
+        if (hasHardPrivacy)
+        {
+            mPrivacyObserver->OnHardPrivacyModeChanged(cluster->GetHardPrivacyModeOn());
+        }
     }
 }
 
@@ -626,14 +646,17 @@ CHIP_ERROR DefaultCameraAVStreamManagementDelegate::PersistentAttributesLoadedCa
         });
         if (it != mVideoStreams.end())
         {
-            CHIP_ERROR err = mMediaController.StartVideoStream(persistedStream);
+            // Keep isAllocated synchronized with the cluster's persisted list even if hardware restart fails,
+            // so the stream remains deallocatable and its ID cannot be reissued.
+            it->isAllocated = true;
+            CHIP_ERROR err  = mMediaController.StartVideoStream(persistedStream);
             if (err == CHIP_NO_ERROR)
             {
-                it->isAllocated = true;
-                it->isStarted   = true;
+                it->isStarted = true;
             }
             else
             {
+                it->isStarted = false;
                 ChipLogError(Camera, "AVSM delegate: failed to restore video stream %u: %" CHIP_ERROR_FORMAT,
                              persistedStream.videoStreamID, err.Format());
                 recordError(err);
@@ -649,13 +672,15 @@ CHIP_ERROR DefaultCameraAVStreamManagementDelegate::PersistentAttributesLoadedCa
         });
         if (it != mAudioStreams.end())
         {
-            CHIP_ERROR err = mMediaController.StartAudioStream(persistedStream);
+            it->isAllocated = true;
+            CHIP_ERROR err  = mMediaController.StartAudioStream(persistedStream);
             if (err == CHIP_NO_ERROR)
             {
-                it->isAllocated = true;
+                it->isStarted = true;
             }
             else
             {
+                it->isStarted = false;
                 ChipLogError(Camera, "AVSM delegate: failed to restore audio stream %u: %" CHIP_ERROR_FORMAT,
                              persistedStream.audioStreamID, err.Format());
                 recordError(err);

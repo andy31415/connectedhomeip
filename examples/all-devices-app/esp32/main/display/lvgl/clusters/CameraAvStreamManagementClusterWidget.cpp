@@ -17,6 +17,8 @@
  */
 
 #include "CameraAvStreamManagementClusterWidget.h"
+
+#if ALL_DEVICES_ENABLE_CAMERA
 #include "DisplayBoard.h"
 #include "DisplayNotificationHub.h"
 #include "Ui.h"
@@ -133,6 +135,15 @@ void RefreshAvsmWidgetOnChipThread(std::shared_ptr<AvsmWidgetState> * holder)
     DisplayBoard::Unlock();
 }
 
+void DisableScrolling(lv_obj_t * obj)
+{
+#if LVGL_VERSION_MAJOR > 9 || (LVGL_VERSION_MAJOR == 9 && LVGL_VERSION_MINOR >= 6)
+    lv_obj_set_scrollable(obj, false);
+#else
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+#endif
+}
+
 } // namespace
 
 lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, CameraAVStreamManagementCluster & cluster)
@@ -145,7 +156,7 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
     lv_obj_set_style_pad_hor(card, 10, LV_PART_MAIN);
     lv_obj_set_style_pad_ver(card, 6, LV_PART_MAIN);
     lv_obj_set_style_pad_row(card, 4, LV_PART_MAIN);
-    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    DisableScrolling(card);
 
     lv_obj_t * streamsLabel = lv_label_create(card);
     lv_obj_set_style_text_font(streamsLabel, Ui::BodyFont(), LV_PART_MAIN);
@@ -171,7 +182,7 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
         lv_obj_set_height(privacyRow, 34);
         lv_obj_set_flex_flow(privacyRow, LV_FLEX_FLOW_ROW);
         lv_obj_set_flex_align(privacyRow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_clear_flag(privacyRow, LV_OBJ_FLAG_SCROLLABLE);
+        DisableScrolling(privacyRow);
 
         privacyLabel = lv_label_create(privacyRow);
         lv_label_set_text_static(privacyLabel, "Privacy: ...");
@@ -267,3 +278,4 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
 }
 
 } // namespace chip::app
+#endif // ALL_DEVICES_ENABLE_CAMERA

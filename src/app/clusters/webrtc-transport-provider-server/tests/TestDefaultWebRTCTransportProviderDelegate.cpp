@@ -81,6 +81,11 @@ public:
     CHIP_ERROR CreateOffer() override
     {
         createOfferCalls++;
+        if (emitCloseOnCreateOffer)
+        {
+            EmitClosed();
+            return createOfferResult;
+        }
         if (emitSyncOnCreateOffer && createOfferResult == CHIP_NO_ERROR)
         {
             EmitLocalDescription(WebRTC::SdpType::kOffer, kValidSdp);
@@ -91,6 +96,15 @@ public:
     CHIP_ERROR CreateAnswer() override
     {
         createAnswerCalls++;
+        if (emitCloseOnCreateAnswer)
+        {
+            EmitClosed();
+            return createAnswerResult;
+        }
+        if (emitCandidateOnCreateAnswer)
+        {
+            EmitLocalCandidate("candidate:sync-answer"_span, "0"_span, 0);
+        }
         if (emitSyncOnCreateAnswer && createAnswerResult == CHIP_NO_ERROR)
         {
             EmitLocalDescription(WebRTC::SdpType::kAnswer, kValidSdp);
@@ -101,12 +115,20 @@ public:
     CHIP_ERROR SetRemoteDescription(WebRTC::SdpType type, CharSpan sdp) override
     {
         remoteDescriptions.emplace_back(type, std::string(sdp.data(), sdp.size()));
+        if (emitCloseOnSetRemote)
+        {
+            EmitClosed();
+        }
         return setRemoteResult;
     }
 
     CHIP_ERROR AddRemoteCandidate(const WebRTC::IceCandidate & candidate) override
     {
         remoteCandidates.emplace_back(candidate.candidate.data(), candidate.candidate.size());
+        if (emitCloseOnAddRemoteCandidate)
+        {
+            EmitClosed();
+        }
         return CHIP_NO_ERROR;
     }
 
@@ -148,14 +170,19 @@ public:
     FakePeerConnectionFactory & factory;
     uint16_t sessionId = 0;
     PeerConnection::Events & events;
-    CHIP_ERROR createOfferResult  = CHIP_NO_ERROR;
-    CHIP_ERROR createAnswerResult = CHIP_NO_ERROR;
-    CHIP_ERROR setRemoteResult    = CHIP_NO_ERROR;
-    bool emitSyncOnCreateOffer    = false;
-    bool emitSyncOnCreateAnswer   = false;
-    int createOfferCalls          = 0;
-    int createAnswerCalls         = 0;
-    bool closed                   = false;
+    CHIP_ERROR createOfferResult       = CHIP_NO_ERROR;
+    CHIP_ERROR createAnswerResult      = CHIP_NO_ERROR;
+    CHIP_ERROR setRemoteResult         = CHIP_NO_ERROR;
+    bool emitSyncOnCreateOffer         = false;
+    bool emitSyncOnCreateAnswer        = false;
+    bool emitCloseOnCreateOffer        = false;
+    bool emitCloseOnCreateAnswer       = false;
+    bool emitCloseOnSetRemote          = false;
+    bool emitCloseOnAddRemoteCandidate = false;
+    bool emitCandidateOnCreateAnswer   = false;
+    int createOfferCalls               = 0;
+    int createAnswerCalls              = 0;
+    bool closed                        = false;
     std::vector<std::pair<WebRTC::SdpType, std::string>> remoteDescriptions;
     std::vector<std::string> remoteCandidates;
 };
@@ -193,6 +220,8 @@ public:
         auto conn                    = std::make_unique<FakePeerConnection>(*this, config.sessionId, events);
         conn->emitSyncOnCreateOffer  = nextEmitSyncOnCreateOffer;
         conn->emitSyncOnCreateAnswer = nextEmitSyncOnCreateAnswer;
+        conn->emitCloseOnCreateOffer = nextEmitCloseOnCreateOffer;
+        conn->emitCloseOnSetRemote   = nextEmitCloseOnSetRemote;
         activeConnections.push_back(conn.get());
         outPeerConnection = std::move(conn);
         return CHIP_NO_ERROR;
@@ -213,6 +242,8 @@ public:
     CHIP_ERROR createResult         = CHIP_NO_ERROR;
     bool nextEmitSyncOnCreateOffer  = false;
     bool nextEmitSyncOnCreateAnswer = false;
+    bool nextEmitCloseOnCreateOffer = false;
+    bool nextEmitCloseOnSetRemote   = false;
     std::vector<CreatedRecord> createdRecords;
     std::vector<FakePeerConnection *> activeConnections;
     int destroyedCount = 0;
@@ -242,28 +273,38 @@ public:
         std::string sdp;
         std::vector<std::string> candidates;
         Clusters::Globals::WebRTCEndReasonEnum endReason = Clusters::Globals::WebRTCEndReasonEnum::kUnknownEnumValue;
+        bool hadCallback                                 = false;
     };
 
     void EstablishSession(PendingRequest & request) override
     {
         CommandRecord rec;
-        rec.type      = request.commandType;
-        rec.sessionId = request.sessionId;
-        rec.sdp       = request.sdp;
-        rec.endReason = request.endReason;
+        rec.type        = request.commandType;
+        rec.sessionId   = request.sessionId;
+        rec.sdp         = request.sdp;
+        rec.endReason   = request.endReason;
+        rec.hadCallback = (request.callback != nullptr);
         for (const auto & c : request.candidates)
         {
             rec.candidates.push_back(c.candidate);
         }
         sentCommands.push_back(std::move(rec));
 
+        Status status = Status::Success;
+        if (nextResultStatus.has_value())
+        {
+            status = *nextResultStatus;
+            nextResultStatus.reset();
+        }
         auto owned = TakeRequest(&request);
         if (owned && !owned->cancelled && owned->callback != nullptr)
         {
-            owned->callback->OnCommandResult(owned->sessionId, CHIP_NO_ERROR, Status::Success);
+            owned->callback->OnCommandResult(owned->sessionId, status == Status::Success ? CHIP_NO_ERROR : CHIP_ERROR_INTERNAL,
+                                             status);
         }
     }
 
+    std::optional<Status> nextResultStatus;
     std::vector<CommandRecord> sentCommands;
 };
 
@@ -741,11 +782,13 @@ TEST_F(TestDefaultWebRTCTransportProviderDelegate, ReOfferPreservesMetadataAndRo
     ASSERT_EQ(mRequestorClient.sentCommands.size(), 1u);
     EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kAnswer);
 
-    // Re-offer omitting optional streamUsage/originatingEndpointID, failing SetRemoteDescription must roll back audio acquisition.
+    // Re-offer with new stream lists; failing SetRemoteDescription must roll back audio acquisition.
     conn->setRemoteResult = CHIP_ERROR_INTERNAL;
     Commands::ProvideOffer::Type reOffer;
     reOffer.webRTCSessionID.SetNonNull(sessionId);
-    reOffer.sdp = kValidSdp;
+    reOffer.sdp                   = kValidSdp;
+    reOffer.streamUsage           = StreamUsageEnum::kLiveView;
+    reOffer.originatingEndpointID = 7;
     reOffer.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
     reOffer.audioStreamID.SetValue(DataModel::Nullable<uint16_t>(mAudioStreamId));
     EXPECT_FALSE(mProviderTester.Invoke(Commands::ProvideOffer::Id, reOffer).IsSuccess());
@@ -786,13 +829,213 @@ TEST_F(TestDefaultWebRTCTransportProviderDelegate, SyncOfferDispatchIsDeferredPa
     ASSERT_EQ(mRequestorClient.sentCommands.size(), 1u);
     EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kOffer);
 
-    // Timeout before answer must send End(kInviteTimeout) and clean up session.
+    // Timeout before answer must send End(kInviteTimeout) without a delegate callback and clean up session.
     mTimerDelegate.AdvanceClock(System::Clock::Seconds32(31));
     EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
     ASSERT_EQ(mRequestorClient.sentCommands.size(), 2u);
     EXPECT_EQ(mRequestorClient.sentCommands[1].type, InterceptingRequestorClient::CommandType::kEnd);
     EXPECT_EQ(mRequestorClient.sentCommands[1].sessionId, sessionId);
     EXPECT_EQ(mRequestorClient.sentCommands[1].endReason, WebRTCEndReasonEnum::kInviteTimeout);
+    EXPECT_FALSE(mRequestorClient.sentCommands[1].hadCallback);
+}
+
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, ProvideAnswerRejectedOnAnswererActiveSessionAndMalformedSdp)
+{
+    Commands::ProvideOffer::Type offer;
+    offer.webRTCSessionID.SetNull();
+    offer.sdp                   = "not-an-sdp"_span;
+    offer.streamUsage           = StreamUsageEnum::kLiveView;
+    offer.originatingEndpointID = 2;
+    offer.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
+    EXPECT_FALSE(mProviderTester.Invoke(Commands::ProvideOffer::Id, offer).IsSuccess());
+
+    offer.sdp = kValidSdp;
+    auto res  = mProviderTester.Invoke(Commands::ProvideOffer::Id, offer);
+    ASSERT_TRUE(res.IsSuccess());
+    ASSERT_TRUE(res.response.has_value());
+    uint16_t sessionId = res.response->webRTCSessionID;
+
+    FakePeerConnection * conn = mPeerFactory.FindConnection(sessionId);
+    ASSERT_NE(conn, nullptr);
+    conn->EmitLocalDescription(WebRTC::SdpType::kAnswer, kValidSdp);
+
+    // Answerer session is now kActive, but must reject unsolicited ProvideAnswer.
+    Commands::ProvideAnswer::Type answer;
+    answer.webRTCSessionID = sessionId;
+    answer.sdp             = kValidSdp;
+    EXPECT_FALSE(mProviderTester.Invoke(Commands::ProvideAnswer::Id, answer).IsSuccess());
+}
+
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, ProvideICECandidatesBufferingFlushAndNotFoundCleanup)
+{
+    Commands::SolicitOffer::Type solicit;
+    solicit.streamUsage           = StreamUsageEnum::kLiveView;
+    solicit.originatingEndpointID = 2;
+    solicit.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
+
+    auto res = mProviderTester.Invoke(Commands::SolicitOffer::Id, solicit);
+    ASSERT_TRUE(res.IsSuccess());
+    ASSERT_TRUE(res.response.has_value());
+    uint16_t sessionId = res.response->webRTCSessionID;
+
+    FakePeerConnection * conn = mPeerFactory.FindConnection(sessionId);
+    ASSERT_NE(conn, nullptr);
+
+    // Remote candidates before remote description are buffered and flushed when ProvideAnswer arrives.
+    ICECandidateStruct remoteCand;
+    remoteCand.candidate = "candidate:remote-1"_span;
+    remoteCand.SDPMid.SetNonNull("0"_span);
+    remoteCand.SDPMLineIndex.SetNonNull(0);
+    Commands::ProvideICECandidates::Type provideIce;
+    provideIce.webRTCSessionID = sessionId;
+    provideIce.ICECandidates   = DataModel::List<const ICECandidateStruct>(&remoteCand, 1);
+    ASSERT_TRUE(mProviderTester.Invoke(Commands::ProvideICECandidates::Id, provideIce).IsSuccess());
+    EXPECT_TRUE(conn->remoteCandidates.empty());
+
+    // Local candidate emitted before Offer is buffered, then flushed on SendOffer; NotFound cleans up safely.
+    conn->EmitLocalCandidate("candidate:local-1"_span, "0"_span, 0);
+    mRequestorClient.nextResultStatus.reset();
+    conn->EmitLocalDescription(WebRTC::SdpType::kOffer, kValidSdp);
+    ASSERT_EQ(mRequestorClient.sentCommands.size(), 2u);
+    EXPECT_EQ(mRequestorClient.sentCommands[1].type, InterceptingRequestorClient::CommandType::kICECandidates);
+
+    Commands::ProvideAnswer::Type answer;
+    answer.webRTCSessionID = sessionId;
+    answer.sdp             = kValidSdp;
+    ASSERT_TRUE(mProviderTester.Invoke(Commands::ProvideAnswer::Id, answer).IsSuccess());
+    ASSERT_EQ(conn->remoteCandidates.size(), 1u);
+    EXPECT_EQ(conn->remoteCandidates[0], "candidate:remote-1");
+
+    // Outbound NotFound response on local candidate must clean up the session cleanly.
+    mRequestorClient.nextResultStatus = Status::NotFound;
+    conn->EmitLocalCandidate("candidate:local-2"_span, "0"_span, 0);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
+    EXPECT_TRUE(mProviderCluster.GetCurrentSessions().empty());
+}
+
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, DeferredOfferStartsOnTimerAndHandlesFailure)
+{
+    DefaultWebRTCTransportProviderDelegate deferredDelegate(DefaultWebRTCTransportProviderDelegate::Context{
+        .peerFactory              = mPeerFactory,
+        .requestorClient          = mRequestorClient,
+        .timerDelegate            = mTimerDelegate,
+        .avsmCluster              = &mAvsmCluster,
+        .isUtcTimeNull            = []() { return false; },
+        .maxConcurrentSessions    = 2,
+        .connectionTimeoutSeconds = 30,
+        .deferredOffer            = true,
+    });
+    WebRTCTransportProviderCluster deferredCluster(kTestEndpointId, deferredDelegate, mFabricTable);
+    deferredDelegate.SetWebRTCTransportProvider(&deferredCluster);
+    ClusterTester deferredTester(deferredCluster);
+    ASSERT_SUCCESS(deferredCluster.Startup(deferredTester.GetServerClusterContext()));
+
+    Commands::SolicitOffer::Type solicit;
+    solicit.streamUsage           = StreamUsageEnum::kLiveView;
+    solicit.originatingEndpointID = 3;
+    solicit.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
+
+    auto res = deferredTester.Invoke(Commands::SolicitOffer::Id, solicit);
+    ASSERT_TRUE(res.IsSuccess());
+    ASSERT_TRUE(res.response.has_value());
+    EXPECT_TRUE(res.response->deferredOffer);
+    uint16_t sessionId = res.response->webRTCSessionID;
+    EXPECT_EQ(mPeerFactory.FindConnection(sessionId), nullptr);
+
+    // Timer starts deferred peer creation and sends Offer when peer emits it.
+    mTimerDelegate.AdvanceClock(System::Clock::kZero);
+    FakePeerConnection * conn = mPeerFactory.FindConnection(sessionId);
+    ASSERT_NE(conn, nullptr);
+    EXPECT_EQ(conn->createOfferCalls, 1);
+    conn->EmitLocalDescription(WebRTC::SdpType::kOffer, kValidSdp);
+    ASSERT_EQ(mRequestorClient.sentCommands.size(), 1u);
+    EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kOffer);
+
+    deferredDelegate.Shutdown();
+    deferredCluster.Shutdown(ClusterShutdownType::kClusterShutdown);
+}
+
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, SyncCloseAndReOfferBufferEarlyLocalCandidates)
+{
+    // Synchronous OnClosed during CreateOffer must fail cleanly without inserting a zombie session.
+    mPeerFactory.nextEmitCloseOnCreateOffer = true;
+    Commands::SolicitOffer::Type solicit;
+    solicit.streamUsage           = StreamUsageEnum::kLiveView;
+    solicit.originatingEndpointID = 2;
+    solicit.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
+    EXPECT_FALSE(mProviderTester.Invoke(Commands::SolicitOffer::Id, solicit).IsSuccess());
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
+    EXPECT_TRUE(mProviderCluster.GetCurrentSessions().empty());
+    EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 0u);
+    mPeerFactory.nextEmitCloseOnCreateOffer = false;
+
+    // Re-offer must buffer local candidates emitted synchronously during CreateAnswer until Answer is sent.
+    Commands::ProvideOffer::Type offer;
+    offer.webRTCSessionID.SetNull();
+    offer.sdp                   = kValidSdp;
+    offer.streamUsage           = StreamUsageEnum::kLiveView;
+    offer.originatingEndpointID = 2;
+    offer.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
+    auto res = mProviderTester.Invoke(Commands::ProvideOffer::Id, offer);
+    ASSERT_TRUE(res.IsSuccess());
+    ASSERT_TRUE(res.response.has_value());
+    uint16_t sessionId        = res.response->webRTCSessionID;
+    FakePeerConnection * conn = mPeerFactory.FindConnection(sessionId);
+    ASSERT_NE(conn, nullptr);
+    conn->EmitLocalDescription(WebRTC::SdpType::kAnswer, kValidSdp);
+    mRequestorClient.sentCommands.clear();
+
+    conn->emitCandidateOnCreateAnswer = true;
+    conn->emitSyncOnCreateAnswer      = true;
+    Commands::ProvideOffer::Type reOffer;
+    reOffer.webRTCSessionID.SetNonNull(sessionId);
+    reOffer.sdp                   = kValidSdp;
+    reOffer.streamUsage           = StreamUsageEnum::kLiveView;
+    reOffer.originatingEndpointID = 2;
+    reOffer.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
+    ASSERT_TRUE(mProviderTester.Invoke(Commands::ProvideOffer::Id, reOffer).IsSuccess());
+    // Neither Answer nor ICE candidate may be sent synchronously before ProvideOfferResponse returns.
+    EXPECT_TRUE(mRequestorClient.sentCommands.empty());
+
+    // Signal timer sends Answer first, then flushes buffered local candidate.
+    mTimerDelegate.AdvanceClock(System::Clock::kZero);
+    ASSERT_EQ(mRequestorClient.sentCommands.size(), 2u);
+    EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kAnswer);
+    EXPECT_EQ(mRequestorClient.sentCommands[1].type, InterceptingRequestorClient::CommandType::kICECandidates);
+
+    // Synchronous close on re-offer with changed streams must release newly acquired stream ref-count.
+    conn->emitCandidateOnCreateAnswer = false;
+    conn->emitSyncOnCreateAnswer      = false;
+    conn->emitCloseOnCreateAnswer     = true;
+    reOffer.audioStreamID.SetValue(DataModel::Nullable<uint16_t>(mAudioStreamId));
+    EXPECT_FALSE(mProviderTester.Invoke(Commands::ProvideOffer::Id, reOffer).IsSuccess());
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
+    EXPECT_EQ(mAvsmCluster.GetAllocatedVideoStreams()[0].referenceCount, 0u);
+    EXPECT_EQ(mAvsmCluster.GetAllocatedAudioStreams()[0].referenceCount, 0u);
+}
+
+TEST_F(TestDefaultWebRTCTransportProviderDelegate, SoftRecordingAndHardPrivacyTerminateMatchingSessions)
+{
+    Commands::ProvideOffer::Type offer;
+    offer.webRTCSessionID.SetNull();
+    offer.sdp                   = kValidSdp;
+    offer.streamUsage           = StreamUsageEnum::kLiveView;
+    offer.originatingEndpointID = 2;
+    offer.videoStreamID.SetValue(DataModel::Nullable<uint16_t>(mVideoStreamId));
+    ASSERT_TRUE(mProviderTester.Invoke(Commands::ProvideOffer::Id, offer).IsSuccess());
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 1u);
+
+    // Soft recording privacy must NOT end a LiveView session.
+    mProviderDelegate.OnSoftRecordingPrivacyModeChanged(true);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 1u);
+
+    // Hard privacy ends all sessions and passes nullptr callback to SendEnd.
+    mProviderDelegate.OnHardPrivacyModeChanged(true);
+    EXPECT_EQ(mProviderDelegate.SessionCount(), 0u);
+    ASSERT_EQ(mRequestorClient.sentCommands.size(), 1u);
+    EXPECT_EQ(mRequestorClient.sentCommands[0].type, InterceptingRequestorClient::CommandType::kEnd);
+    EXPECT_EQ(mRequestorClient.sentCommands[0].endReason, WebRTCEndReasonEnum::kPrivacyMode);
+    EXPECT_FALSE(mRequestorClient.sentCommands[0].hadCallback);
 }
 
 } // namespace

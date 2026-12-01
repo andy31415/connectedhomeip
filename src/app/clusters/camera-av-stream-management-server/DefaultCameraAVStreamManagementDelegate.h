@@ -100,6 +100,7 @@ private:
     {
         AudioStreamStruct params;
         bool isAllocated = false;
+        bool isStarted   = false;
     };
 
     static bool IsVideoStreamCompatible(const VideoStreamStruct & candidate, const VideoStreamStruct & requested);

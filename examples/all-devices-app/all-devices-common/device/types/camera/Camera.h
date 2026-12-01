@@ -90,9 +90,11 @@ public:
         bool nightVisionUsesInfrared                                                  = false;
         Clusters::CameraAvStreamManagement::VideoResolutionStruct minViewPort         = {};
         std::vector<Clusters::CameraAvStreamManagement::RateDistortionTradeOffStruct> rateDistortionTradeOffPoints;
-        uint32_t maxContentBufferSize                                                      = 0;
+        uint32_t maxContentBufferSize = 0;
+        /// Non-owning spans inside AudioCapabilitiesStruct must outlive the Camera instance.
         Clusters::CameraAvStreamManagement::AudioCapabilitiesStruct microphoneCapabilities = {};
-        Clusters::CameraAvStreamManagement::AudioCapabilitiesStruct speakerCapabilities    = {};
+        /// Non-owning spans inside AudioCapabilitiesStruct must outlive the Camera instance.
+        Clusters::CameraAvStreamManagement::AudioCapabilitiesStruct speakerCapabilities = {};
         Clusters::CameraAvStreamManagement::TwoWayTalkSupportTypeEnum twoWayTalkSupport =
             Clusters::CameraAvStreamManagement::TwoWayTalkSupportTypeEnum::kNotSupported;
         std::vector<Clusters::CameraAvStreamManagement::SnapshotCapabilitiesStruct> snapshotCapabilities;

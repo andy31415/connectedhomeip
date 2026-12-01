@@ -22,8 +22,12 @@
 #include <app/CASESessionManager.h>
 #include <app/MessageDef/StatusIB.h>
 #include <app/webrtc/WebRTCTransportRequestorClient.h>
+#include <clusters/WebRTCTransportRequestor/Ids.h>
 #include <lib/core/CHIPCore.h>
+#include <lib/core/TLV.h>
 #include <lib/support/CHIPFaultInjection.h>
+#include <messaging/ExchangeMgr.h>
+#include <transport/GroupSession.h>
 
 #include <optional>
 #include <string>
@@ -99,49 +103,75 @@ public:
 
     void SimulateConnected(PendingRequest * request)
     {
-        request->commandSender = Platform::MakeUnique<CommandSender>(nullptr, nullptr, std::nullopt);
-        ASSERT_NE(request->commandSender.get(), nullptr);
+        ASSERT_NE(request, nullptr);
+        request->onConnected.mCall(request->onConnected.mContext, mDummyExchangeMgr, SessionHandle(mDummySession));
+    }
+
+    CHIP_ERROR InvokeOnSession(PendingRequest & request, CommandId commandId, const DataModel::EncodableToTLV & payload,
+                               Messaging::ExchangeManager & exchangeMgr, const SessionHandle & sessionHandle) override
+    {
+        ReturnErrorOnFailure(invokeError);
+
+        uint8_t tlvBuf[1024];
+        TLV::TLVWriter writer;
+        writer.Init(tlvBuf);
+        ReturnErrorOnFailure(payload.EncodeTo(writer, TLV::AnonymousTag()));
+
+        TLV::TLVReader reader;
+        reader.Init(tlvBuf, writer.GetLengthWritten());
+        ReturnErrorOnFailure(reader.Next());
+
+        request.commandSender = Platform::MakeUnique<CommandSender>(nullptr, nullptr, std::nullopt);
+        VerifyOrReturnError(request.commandSender != nullptr, CHIP_ERROR_NO_MEMORY);
 
         SentRecord record;
-        record.request = request;
-        record.type    = request->commandType;
-        switch (request->commandType)
+        record.request = &request;
+        record.type    = request.commandType;
+        switch (commandId)
         {
-        case CommandType::kOffer: {
-            Clusters::WebRTCTransportRequestor::Commands::Offer::Type cmd;
-            BuildOffer(*request, record.wireSessionId, cmd);
+        case Clusters::WebRTCTransportRequestor::Commands::Offer::Id: {
+            Clusters::WebRTCTransportRequestor::Commands::Offer::DecodableType cmd;
+            ReturnErrorOnFailure(cmd.Decode(reader));
+            record.wireSessionId = cmd.webRTCSessionID;
             record.sdp.assign(cmd.sdp.data(), cmd.sdp.size());
             break;
         }
-        case CommandType::kAnswer: {
-            Clusters::WebRTCTransportRequestor::Commands::Answer::Type cmd;
-            BuildAnswer(*request, record.wireSessionId, cmd);
+        case Clusters::WebRTCTransportRequestor::Commands::Answer::Id: {
+            Clusters::WebRTCTransportRequestor::Commands::Answer::DecodableType cmd;
+            ReturnErrorOnFailure(cmd.Decode(reader));
+            record.wireSessionId = cmd.webRTCSessionID;
             record.sdp.assign(cmd.sdp.data(), cmd.sdp.size());
             break;
         }
-        case CommandType::kICECandidates: {
-            std::vector<Clusters::Globals::Structs::ICECandidateStruct::Type> wireCandidates;
-            Clusters::WebRTCTransportRequestor::Commands::ICECandidates::Type cmd;
-            EXPECT_SUCCESS(BuildICECandidates(*request, record.wireSessionId, wireCandidates, cmd));
-            for (const auto & c : cmd.ICECandidates)
+        case Clusters::WebRTCTransportRequestor::Commands::ICECandidates::Id: {
+            Clusters::WebRTCTransportRequestor::Commands::ICECandidates::DecodableType cmd;
+            ReturnErrorOnFailure(cmd.Decode(reader));
+            record.wireSessionId = cmd.webRTCSessionID;
+            auto iter            = cmd.ICECandidates.begin();
+            while (iter.Next())
             {
+                const auto & c = iter.GetValue();
                 record.candidates.emplace_back(c.candidate.data(), c.candidate.size());
                 record.sdpMids.push_back(c.SDPMid.IsNull()
                                              ? std::nullopt
                                              : std::make_optional(std::string(c.SDPMid.Value().data(), c.SDPMid.Value().size())));
                 record.sdpMLineIndexes.push_back(c.SDPMLineIndex);
             }
+            ReturnErrorOnFailure(iter.GetStatus());
             break;
         }
-        case CommandType::kEnd: {
-            Clusters::WebRTCTransportRequestor::Commands::End::Type cmd;
-            BuildEnd(*request, cmd);
+        case Clusters::WebRTCTransportRequestor::Commands::End::Id: {
+            Clusters::WebRTCTransportRequestor::Commands::End::DecodableType cmd;
+            ReturnErrorOnFailure(cmd.Decode(reader));
             record.wireSessionId = cmd.webRTCSessionID;
             record.endReason     = cmd.reason;
             break;
         }
+        default:
+            return CHIP_ERROR_INVALID_ARGUMENT;
         }
         sentRecords.push_back(std::move(record));
+        return CHIP_NO_ERROR;
     }
 
     void SimulateCaseFailure(PendingRequest * request, CHIP_ERROR err)
@@ -169,9 +199,14 @@ public:
 
     bool autoConnectSync        = true;
     CHIP_ERROR syncFailureError = CHIP_NO_ERROR;
+    CHIP_ERROR invokeError      = CHIP_NO_ERROR;
     std::vector<ScopedNodeId> establishedPeers;
     std::vector<PendingRequest *> queuedRequests;
     std::vector<SentRecord> sentRecords;
+
+private:
+    Messaging::ExchangeManager mDummyExchangeMgr;
+    Transport::IncomingGroupSession mDummySession{ 1, 1, 1 };
 };
 
 struct TestWebRTCTransportRequestorClient : public ::testing::Test
@@ -345,6 +380,29 @@ TEST_F(TestWebRTCTransportRequestorClient, SyncEstablishFailurePropagatesReturnE
 
     client.CancelAll();
     EXPECT_EQ(client.PendingRequestCount(), 0u);
+}
+
+TEST_F(TestWebRTCTransportRequestorClient, SendCommandFailurePropagatesSyncAndAsync)
+{
+    InterceptingRequestorClient client(caseSessionManager);
+    RecordingCallback cb;
+
+    // Synchronous SendCommand failure returns error directly without invoking callback.
+    client.invokeError = CHIP_ERROR_NO_MEMORY;
+    EXPECT_EQ(client.SendOffer(kPeerA, kEndpointA, 1, "v=0"_span, &cb), CHIP_ERROR_NO_MEMORY);
+    EXPECT_EQ(client.PendingRequestCount(), 0u);
+    EXPECT_TRUE(cb.results.empty());
+
+    // Asynchronous SendCommand failure removes request and notifies callback.
+    client.autoConnectSync = false;
+    ASSERT_SUCCESS(client.SendAnswer(kPeerA, kEndpointA, 2, "v=0"_span, &cb));
+    ASSERT_EQ(client.queuedRequests.size(), 2u);
+    client.SimulateConnected(client.queuedRequests[1]);
+    EXPECT_EQ(client.PendingRequestCount(), 0u);
+    ASSERT_EQ(cb.results.size(), 1u);
+    EXPECT_EQ(cb.results[0].sessionId, 2u);
+    EXPECT_EQ(cb.results[0].err, CHIP_ERROR_NO_MEMORY);
+    EXPECT_EQ(cb.results[0].status, Status::Failure);
 }
 
 TEST_F(TestWebRTCTransportRequestorClient, OnDoneWithoutResponseReportsIncorrectState)

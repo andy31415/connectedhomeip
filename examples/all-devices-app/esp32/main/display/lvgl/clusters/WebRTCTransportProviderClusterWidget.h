@@ -18,6 +18,9 @@
 
 #pragma once
 
+#include <app_config/enabled_devices.h>
+
+#if ALL_DEVICES_ENABLE_CAMERA
 #include <app/clusters/webrtc-transport-provider-server/WebRTCTransportProviderCluster.h>
 #include <lvgl.h>
 
@@ -32,3 +35,4 @@ lv_obj_t * CreateWebRTCTransportProviderClusterWidget(lv_obj_t * parent,
                                                       Clusters::WebRTCTransportProvider::WebRTCTransportProviderCluster & cluster);
 
 } // namespace chip::app
+#endif // ALL_DEVICES_ENABLE_CAMERA

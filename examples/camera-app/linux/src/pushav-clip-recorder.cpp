@@ -744,12 +744,19 @@ RecorderStatus PushAVClipRecorder::AddStreamToOutput(AVMediaType type)
             return RecorderStatus::kFail;
         }
 #else
-        if (audioCodec->sample_fmts == nullptr || audioCodec->sample_fmts[0] == AV_SAMPLE_FMT_NONE)
+        if (audioCodec->sample_fmts == nullptr)
+        {
+            mAudioEncoderContext->sample_fmt = AV_SAMPLE_FMT_FLTP;
+        }
+        else if (audioCodec->sample_fmts[0] != AV_SAMPLE_FMT_NONE)
+        {
+            mAudioEncoderContext->sample_fmt = audioCodec->sample_fmts[0];
+        }
+        else
         {
             ChipLogError(Camera, "Error: Audio encoder reports no supported sample formats");
             return RecorderStatus::kFail;
         }
-        mAudioEncoderContext->sample_fmt = audioCodec->sample_fmts[0];
 #endif
         AVDictionary * opts = NULL;
         av_dict_set(&opts, "strict", "experimental", 0);
@@ -929,10 +936,13 @@ void PushAVClipRecorder::CleanupOutput()
 {
     if (mFormatContext)
     {
-        av_interleaved_write_frame(mFormatContext, nullptr);
-        if (av_write_trailer(mFormatContext) < 0)
+        if (mMetadataSet)
         {
-            ChipLogError(Camera, "Error writing trailer to output file");
+            av_interleaved_write_frame(mFormatContext, nullptr);
+            if (av_write_trailer(mFormatContext) < 0)
+            {
+                ChipLogError(Camera, "Error writing trailer to output file");
+            }
         }
         if (!(mFormatContext->oformat->flags & AVFMT_NOFILE) && mFormatContext->pb)
         {

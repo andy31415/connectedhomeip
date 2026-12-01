@@ -59,7 +59,7 @@ CHIP_ERROR SnapshotCamera::Register(chip::EndpointId endpoint, CodeDrivenDataMod
         avsmDelegate = &*mDefaultAvsmDelegate;
     }
 
-    VerifyOrReturnError(avsmDelegate != nullptr, CHIP_ERROR_INCORRECT_STATE);
+    VerifyOrDie(avsmDelegate != nullptr);
 
     mCameraAVStreamMgmtCluster.Create(CameraAVStreamManagementCluster::InitArguments{
         .delegate                = *avsmDelegate,
