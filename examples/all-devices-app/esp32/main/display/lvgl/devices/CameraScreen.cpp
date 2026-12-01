@@ -18,7 +18,6 @@
 
 #include "CameraScreen.h"
 
-#if ALL_DEVICES_ENABLE_CAMERA
 #include "DeviceHeader.h"
 #include "clusters/CameraAvStreamManagementClusterWidget.h"
 #include "clusters/WebRTCTransportProviderClusterWidget.h"
@@ -39,4 +38,3 @@ void ShowCameraScreen(lv_obj_t * parent, Camera & device)
 }
 
 } // namespace chip::app
-#endif

@@ -18,7 +18,6 @@
 
 #include "CameraAvStreamManagementClusterWidget.h"
 
-#if ALL_DEVICES_ENABLE_CAMERA
 #include "DisplayBoard.h"
 #include "DisplayNotificationHub.h"
 #include "Ui.h"
@@ -277,4 +276,3 @@ lv_obj_t * CreateCameraAvStreamManagementClusterWidget(lv_obj_t * parent, Camera
 }
 
 } // namespace chip::app
-#endif // ALL_DEVICES_ENABLE_CAMERA

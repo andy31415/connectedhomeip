@@ -18,20 +18,15 @@
 
 #pragma once
 
-#include <app_config/enabled_devices.h>
-#if ALL_DEVICES_ENABLE_CAMERA
 #include <device/types/camera/Camera.h>
-#endif
 #include <lvgl.h>
 
 namespace chip::app {
 
-#if ALL_DEVICES_ENABLE_CAMERA
 /**
  * Renders the device status and privacy control screen for a Camera device.
  * Must be called while holding the LVGL lock.
  */
 void ShowCameraScreen(lv_obj_t * parent, Camera & device);
-#endif
 
 } // namespace chip::app

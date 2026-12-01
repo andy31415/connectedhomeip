@@ -45,6 +45,8 @@ set(ALL_DEVICES_DEVICE_SOURCES
     "${ALL_DEVICES_COMMON_DIR}/device/types/battery-storage/impl/SimulatedBatteryStorage.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/boolean-state-sensor/BooleanStateSensor.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/bridged-node/BridgedNode.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/types/camera/Camera.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/types/camera/impl/LoggingCamera.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/chime/Chime.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/closure/Closure.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/closure/impl/ClosureVariants.cpp"
@@ -132,6 +134,8 @@ set(ALL_DEVICES_DEVICE_SOURCES
     "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/RootNode.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/smoke-co-alarm/impl/LoggingOnlySmokeCoAlarm.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/smoke-co-alarm/SmokeCoAlarm.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/SnapshotCamera.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/impl/LoggingSnapshotCamera.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/soil-sensor/SoilSensor.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/soil-sensor/impl/IncreasingMoistureSoilSensor.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/solar-power/SolarPower.cpp"
@@ -161,6 +165,7 @@ set(ALL_DEVICES_DEVICE_SOURCES
     # Baseline for devices (not real device types)
     # keep-sorted: start
     "${ALL_DEVICES_COMMON_DIR}/binding-handler/BindingHandler.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/capabilities/camera-av-stream-management/impl/LoggingCameraMediaController.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/capabilities/color-light/ColorLight.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/capabilities/color-light/impl/LoggingLightDriver.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/capabilities/color-light/impl/ColorConverter.cpp"
@@ -308,26 +313,6 @@ endforeach()
 
 if(_all_devices_all AND CONFIG_ALL_DEVICES_ENABLE_CAMERA)
     set(ALL_DEVICES_ENABLE_CAMERA 1)
-endif()
-
-if(ALL_DEVICES_ENABLE_CAMERA OR ALL_DEVICES_ENABLE_SNAPSHOT_CAMERA)
-    list(APPEND ALL_DEVICES_DEVICE_SOURCES
-        "${ALL_DEVICES_COMMON_DIR}/device/capabilities/camera-av-stream-management/impl/LoggingCameraMediaController.cpp"
-    )
-endif()
-
-if(ALL_DEVICES_ENABLE_CAMERA)
-    list(APPEND ALL_DEVICES_DEVICE_SOURCES
-        "${ALL_DEVICES_COMMON_DIR}/device/types/camera/Camera.cpp"
-        "${ALL_DEVICES_COMMON_DIR}/device/types/camera/impl/LoggingCamera.cpp"
-    )
-endif()
-
-if(ALL_DEVICES_ENABLE_SNAPSHOT_CAMERA)
-    list(APPEND ALL_DEVICES_DEVICE_SOURCES
-        "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/SnapshotCamera.cpp"
-        "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/impl/LoggingSnapshotCamera.cpp"
-    )
 endif()
 
 # ---------------------------------------------------------------------------
