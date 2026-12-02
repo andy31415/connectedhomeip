@@ -20,12 +20,18 @@ import("${chip_root}/build/chip/chip_test_suite.gni")
 chip_test_suite("tests") {
   output_name = "libTestWebRTCTransportProviderCluster"
 
-  test_sources = [ "TestWebRTCTransportProviderCluster.cpp" ]
+  test_sources = [
+    "TestDefaultWebRTCTransportProviderDelegate.cpp",
+    "TestWebRTCTransportProviderCluster.cpp",
+  ]
 
   cflags = [ "-Wconversion" ]
 
   public_deps = [
+    "${chip_root}/src/app/clusters/camera-av-stream-management-server",
+    "${chip_root}/src/app/clusters/camera-av-stream-management-server:default-delegate",
     "${chip_root}/src/app/clusters/webrtc-transport-provider-server",
+    "${chip_root}/src/app/clusters/webrtc-transport-provider-server:default-delegate",
     "${chip_root}/src/app/server-cluster/testing",
     "${chip_root}/src/lib/core:string-builder-adapters",
     "${chip_root}/src/lib/support",
