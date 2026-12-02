@@ -324,6 +324,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         .testEventTriggerDelegate = *testEventTriggerDelegate,
         .identifyDelegate         = gIdentifyDelegate,
         .deviceInfoProvider       = gExampleDeviceInfoProvider,
+        .caseSessionManager       = *Server::GetInstance().GetCASESessionManager(),
     });
 
     auto & deviceFactory = AppDeviceFactory::GetInstance();

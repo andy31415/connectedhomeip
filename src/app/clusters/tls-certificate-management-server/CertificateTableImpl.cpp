@@ -374,9 +374,14 @@ template class chip::app::Storage::FabricTableImpl<CertificateId, CertificateTab
 //
 CHIP_ERROR CertificateTableImpl::Init(PersistentStorageDelegate & storage)
 {
-    mStorage = &storage;
     ReturnErrorOnFailure(mRootCertificates.Init(storage));
-    ReturnErrorOnFailure(mClientCertificates.Init(storage));
+    CHIP_ERROR err = mClientCertificates.Init(storage);
+    if (err != CHIP_NO_ERROR)
+    {
+        mRootCertificates.Finish();
+        return err;
+    }
+    mStorage = &storage;
     return CHIP_NO_ERROR;
 }
 
@@ -384,6 +389,7 @@ void CertificateTableImpl::Finish()
 {
     mRootCertificates.Finish();
     mClientCertificates.Finish();
+    mStorage = nullptr;
 }
 
 CHIP_ERROR CertificateTableImpl::SetEndpoint(EndpointId endpoint)
@@ -401,23 +407,34 @@ CHIP_ERROR CertificateTableImpl::UpsertRootCertificateEntry(FabricIndex fabric, 
 {
     VerifyOrReturnError(IsInitialized(), CHIP_ERROR_INTERNAL);
 
-    TLSCAID localId = 0;
-    if (id.HasValue())
+    const bool allocatedNewId = !id.HasValue();
+    TLSCAID localId           = 0;
+    GlobalCertificateData globalData(mEndpointId);
+    if (allocatedNewId)
     {
-        localId = id.Value();
+        // Find a usable ID
+        ReturnErrorOnFailure(globalData.Load(mStorage));
+        ReturnErrorOnFailure(globalData.GetNextRootCertificateId(fabric, localId));
     }
     else
     {
-        // Find a usable ID
-        GlobalCertificateData globalData(mEndpointId);
-        ReturnErrorOnFailure(globalData.Load(mStorage));
-        ReturnErrorOnFailure(globalData.GetNextRootCertificateId(fabric, localId));
-        ReturnErrorOnFailure(globalData.Save(mStorage));
+        localId = id.Value();
     }
 
     CertificateId tableId(localId);
     const RootCertStruct updatedEntry = { localId, MakeOptional(certificate), fabric };
     ReturnErrorOnFailure(mRootCertificates.SetTableEntry(fabric, tableId, updatedEntry, buffer));
+
+    if (allocatedNewId)
+    {
+        CHIP_ERROR saveErr = globalData.Save(mStorage);
+        if (saveErr != CHIP_NO_ERROR)
+        {
+            LogErrorOnFailure(mRootCertificates.RemoveTableEntry(fabric, tableId));
+            return saveErr;
+        }
+    }
+
     id.SetValue(localId);
     return CHIP_NO_ERROR;
 }
@@ -431,8 +448,9 @@ CHIP_ERROR CertificateTableImpl::GetRootCertificateEntry(FabricIndex fabric_inde
 CHIP_ERROR CertificateTableImpl::HasRootCertificateEntry(FabricIndex fabric_index, TLSCAID id)
 {
     CertificateId localId(id);
+    VerifyOrReturnError(localId.IsValid(), CHIP_ERROR_NOT_FOUND);
     EntryIndex unused;
-    return mRootCertificates.FindTableEntry(fabric_index, id, unused);
+    return mRootCertificates.FindTableEntry(fabric_index, localId, unused);
 }
 
 CHIP_ERROR CertificateTableImpl::IterateRootCertificates(FabricIndex fabric, BufferedRootCert & store,
@@ -497,11 +515,8 @@ CHIP_ERROR CertificateTableImpl::PrepareClientCertificate(FabricIndex fabric, co
     GlobalCertificateData globalData(mEndpointId);
     ReturnErrorOnFailure(globalData.Load(mStorage));
 
-    // Update the next ID
     TLSCCDID localId = 0;
     ReturnErrorOnFailure(globalData.GetNextClientCertificateId(fabric, localId));
-    ReturnErrorOnFailure(globalData.Save(mStorage));
-    id.SetValue(localId);
 
     ClientCertWithKey certWithKey;
     certWithKey.detail.ccdid = localId;
@@ -509,7 +524,17 @@ CHIP_ERROR CertificateTableImpl::PrepareClientCertificate(FabricIndex fabric, co
 
     ReturnErrorOnFailure(keyPair.Serialize(certWithKey.key));
     CertificateId certId(localId);
-    return mClientCertificates.SetTableEntry(fabric, certId, certWithKey, buffer);
+    ReturnErrorOnFailure(mClientCertificates.SetTableEntry(fabric, certId, certWithKey, buffer));
+
+    CHIP_ERROR saveErr = globalData.Save(mStorage);
+    if (saveErr != CHIP_NO_ERROR)
+    {
+        LogErrorOnFailure(mClientCertificates.RemoveTableEntry(fabric, certId));
+        return saveErr;
+    }
+
+    id.SetValue(localId);
+    return CHIP_NO_ERROR;
 }
 
 CHIP_ERROR CertificateTableImpl::UpdateClientCertificateEntry(FabricIndex fabric_index, TLSCCDID id, ClientBuffer & buffer,
@@ -542,6 +567,7 @@ CHIP_ERROR CertificateTableImpl::GetClientCertificateEntry(FabricIndex fabric_in
 CHIP_ERROR CertificateTableImpl::HasClientCertificateEntry(FabricIndex fabric_index, TLSCCDID id)
 {
     CertificateId localId(id);
+    VerifyOrReturnError(localId.IsValid(), CHIP_ERROR_NOT_FOUND);
     EntryIndex unused;
     return mClientCertificates.FindTableEntry(fabric_index, localId, unused);
 }
@@ -571,13 +597,19 @@ CHIP_ERROR CertificateTableImpl::GetClientCertificateCount(FabricIndex fabric, u
 
 CHIP_ERROR CertificateTableImpl::RemoveFabric(FabricIndex fabric)
 {
-    // We want to release as many resources as possible; if anything fails,
-    // hold on to the error until we've had a chance to try to free other resources
     DataModel::Provider * provider = InteractionModelEngine::GetInstance()->GetDataModelProvider();
     VerifyOrReturnError(provider != nullptr, CHIP_ERROR_INCORRECT_STATE);
+    return RemoveFabric(*provider, fabric);
+}
 
-    CHIP_ERROR clientResult = mClientCertificates.RemoveFabric(*provider, fabric).NoErrorIf(CHIP_ERROR_NOT_FOUND);
-    CHIP_ERROR rootResult   = mRootCertificates.RemoveFabric(*provider, fabric).NoErrorIf(CHIP_ERROR_NOT_FOUND);
+CHIP_ERROR CertificateTableImpl::RemoveFabric(DataModel::Provider & provider, FabricIndex fabric)
+{
+    VerifyOrReturnError(IsInitialized(), CHIP_ERROR_INTERNAL);
+
+    // We want to release as many resources as possible; if anything fails,
+    // hold on to the error until we've had a chance to try to free other resources
+    CHIP_ERROR clientResult = mClientCertificates.RemoveFabric(provider, fabric).NoErrorIf(CHIP_ERROR_NOT_FOUND);
+    CHIP_ERROR rootResult   = mRootCertificates.RemoveFabric(provider, fabric).NoErrorIf(CHIP_ERROR_NOT_FOUND);
 
     GlobalCertificateData globalData(mEndpointId);
     CHIP_ERROR globalDataResult = globalData.Load(mStorage);

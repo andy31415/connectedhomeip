@@ -22,13 +22,17 @@ import("${chip_root}/build/chip/fuzz_test.gni")
 chip_test_suite("tests") {
   output_name = "libTestTLSCertificateManagementCluster"
 
-  test_sources = [ "TestTLSCertificateManagementCluster.cpp" ]
+  test_sources = [
+    "TestDefaultTLSCertificateManagementDelegate.cpp",
+    "TestTLSCertificateManagementCluster.cpp",
+  ]
 
   cflags = [ "-Wconversion" ]
 
   public_deps = [
     "${chip_root}/src/app:attribute-persistence",
     "${chip_root}/src/app/clusters/tls-certificate-management-server",
+    "${chip_root}/src/app/clusters/tls-certificate-management-server:default-delegate",
     "${chip_root}/src/app/data-model-provider/tests:encode-decode",
     "${chip_root}/src/app/server",
     "${chip_root}/src/app/server-cluster/testing:testing",
