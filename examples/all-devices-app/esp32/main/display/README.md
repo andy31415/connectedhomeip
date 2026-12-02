@@ -92,7 +92,9 @@ display/
     │   ├── IdentifyClusterWidget              # Read-only identify countdown
     │   ├── ChimeClusterWidget                 # Sound selection, enable and play
     │   ├── ValveConfigurationAndControlClusterWidget # Valve state, countdown, level and open/close
-    │   └── BridgedDeviceBasicInformationClusterWidget # Node label and reachability
+    │   ├── BridgedDeviceBasicInformationClusterWidget # Node label and reachability
+    │   ├── CameraAvStreamManagementClusterWidget # Allocated streams, sensor info and privacy toggle
+    │   └── WebRTCTransportProviderClusterWidget # Active WebRTC sessions and stream counts
     ├── devices/                    # Matter device type screens (composed from cluster widgets)
     │   ├── DeviceHeader.h/.cpp           # Standard device metadata header card
     │   ├── OnOffLoadScreen              # Any OnOffLoad device (light, plug-in unit, mounted control)
