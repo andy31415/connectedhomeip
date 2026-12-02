@@ -104,6 +104,10 @@ protected:
     CHIP_ERROR RegisterRootClusters(EndpointId endpoint, CodeDrivenDataModelProvider & provider,
                                     EndpointComposition composition = {});
 
+    /// Removes and destroys the base root-node clusters after descriptor and any
+    /// feature clusters have already been unregistered.
+    void UnregisterRootClusters(CodeDrivenDataModelProvider & provider);
+
     Context mContext;
 
     LazyRegisteredServerCluster<Clusters::GeneralCommissioningCluster> mGeneralCommissioningCluster;

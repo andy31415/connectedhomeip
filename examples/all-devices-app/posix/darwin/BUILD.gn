@@ -41,8 +41,6 @@ source_set("darwin") {
   deps = [
     "${chip_root}/examples/all-devices-app/all-devices-common/device-factory",
     "${chip_root}/examples/all-devices-app/all-devices-common/device/api:device-interface",
-    "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node",
-    "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:wifi",
     "${chip_root}/src/app:app_config",
     "${chip_root}/src/data-model-providers/codedriven",
     "${chip_root}/src/data-model-providers/codedriven/endpoint",
@@ -53,7 +51,13 @@ source_set("darwin") {
 
   # Public because DeviceInstances.h includes AppRootNode.h. Needed for gn check
   # even though Darwin doesn't offer --wifi-emulated.
-  public_deps = [ "${chip_root}/examples/all-devices-app/posix/emulated_network:emulated-wifi-driver" ]
+  public_deps = [
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:power-source",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:time-sync",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:wifi",
+    "${chip_root}/examples/all-devices-app/posix/emulated_network:emulated-wifi-driver",
+  ]
 
   public_configs = [ ":includes" ]
 }

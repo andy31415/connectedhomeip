@@ -146,7 +146,7 @@ To update or validate this list manually, follow these steps:
 | 100       | PM1 Concentration Measurement                              | 1068 (0x042C) | Yes                | Yes                 | Instance of Concentration Measurement                |
 | 101       | PM10 Concentration Measurement                             | 1069 (0x042D) | Yes                | Yes                 | Instance of Concentration Measurement                |
 | 102       | PM2.5 Concentration Measurement                            | 1066 (0x042A) | Yes                | Yes                 | Instance of Concentration Measurement                |
-| 103       | Power Source                                               | 47 (0x002F)   | Yes                | Yes                 |                                                      |
+| 103       | Power Source                                               | 47 (0x002F)   | Yes                | Yes                 | power-source, root-node (optional)                   |
 | 104       | Power Source Configuration                                 | 46 (0x002E)   | No                 | No                  |                                                      |
 | 105       | Power Topology                                             | 156 (0x009C)  | Yes                | Yes                 |                                                      |
 | 106       | Pressure Measurement                                       | 1027 (0x0403) | Yes                | Yes                 |                                                      |
@@ -186,7 +186,7 @@ To update or validate this list manually, follow these steps:
 | 140       | Thread Network Diagnostics                                 | 53 (0x0035)   | Yes                | Yes                 |                                                      |
 | 141       | Thread Network Directory                                   | 1107 (0x0453) | Yes                | Yes                 |                                                      |
 | 142       | Time Format Localization                                   | 44 (0x002C)   | Yes                | No                  |                                                      |
-| 143       | Time Synchronization                                       | 56 (0x0038)   | Yes                | No                  |                                                      |
+| 143       | Time Synchronization                                       | 56 (0x0038)   | Yes                | Yes                 | root-node (optional)                                 |
 | 144       | Total Volatile Organic Compounds Concentration Measurement | 1070 (0x042E) | Yes                | Yes                 | Instance of Concentration Measurement                |
 | 145       | Unit Localization                                          | 45 (0x002D)   | Yes                | No                  |                                                      |
 | 146       | User Label                                                 | 65 (0x0041)   | Yes                | Yes                 |                                                      |
@@ -203,4 +203,4 @@ To update or validate this list manually, follow these steps:
 | 157       | Window Covering                                            | 258 (0x0102)  | Yes                | Yes                 | window-covering-\*                                   |
 | 158       | Zone Management                                            | 1360 (0x0550) | Yes                | No                  |                                                      |
 | 159       | Smoke Concentration Measurement                            | 1076 (0x0434) | Yes                | Yes                 | Instance of Concentration Measurement                |
-| **Total** | **159**                                                    |               | **110**            | **78**              |                                                      |
+| **Total** | **159**                                                    |               | **110**            | **79**              |                                                      |
