@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <app/CASESessionManager.h>
 #include <app/FailSafeContext.h>
 #include <app/clusters/bindings/BindingManager.h>
 #include <app/clusters/bindings/binding-table.h>
@@ -33,6 +34,9 @@
 #include <device/types/battery-storage/impl/SimulatedBatteryStorage.h>
 #include <device/types/boolean-state-sensor/BooleanStateSensor.h>
 #include <device/types/bridged-node/BridgedNode.h>
+#if ALL_DEVICES_ENABLE_CAMERA
+#include <device/types/camera/impl/LoggingCamera.h>
+#endif
 #include <device/types/chime/Chime.h>
 #include <device/types/closure-controller/ClosureController.h>
 #include <device/types/closure/impl/ClosureVariants.h>
@@ -84,6 +88,9 @@
 #include <device/types/room-air-conditioner/impl/LoggingRoomAirConditioner.h>
 #include <device/types/room-air-conditioner/impl/LoggingRoomAirConditionerWithSensors.h>
 #include <device/types/smoke-co-alarm/impl/LoggingOnlySmokeCoAlarm.h>
+#if ALL_DEVICES_ENABLE_SNAPSHOT_CAMERA
+#include <device/types/snapshot-camera/impl/LoggingSnapshotCamera.h>
+#endif
 #include <device/types/soil-sensor/SoilSensor.h>
 #include <device/types/soil-sensor/impl/IncreasingMoistureSoilSensor.h>
 #include <device/types/solar-power/impl/SolarPowerVariants.h>
@@ -321,6 +328,8 @@ public:
         TestEventTriggerDelegate & testEventTriggerDelegate;
         Clusters::IdentifyDelegate & identifyDelegate;
         DeviceLayer::DeviceInfoProvider & deviceInfoProvider;
+        /// Required only when instantiating the default LoggingCamera creator.
+        CASESessionManager * caseSessionManager = nullptr;
     };
 
     static DeviceFactory & GetInstance()
@@ -1473,6 +1482,26 @@ private:
                 });
             });
         }
+
+#if ALL_DEVICES_ENABLE_CAMERA
+        RegisterCreator("camera", [this]() -> DeviceRegistrationEntry {
+            VerifyOrDie(mContext.has_value());
+            if (mContext->caseSessionManager == nullptr)
+            {
+                ChipLogError(AppServer, "DeviceFactory: CASESessionManager is required to instantiate camera");
+                return { nullptr, nullptr, nullptr };
+            }
+            return MakeDevice<LoggingCamera>(LoggingCamera::Context{
+                .fabricTable        = mContext->fabricTable,
+                .caseSessionManager = *mContext->caseSessionManager,
+                .timerDelegate      = mContext->timerDelegate,
+            });
+        });
+#endif
+
+#if ALL_DEVICES_ENABLE_SNAPSHOT_CAMERA
+        RegisterCreator("snapshot-camera", []() { return MakeDevice<LoggingSnapshotCamera>(); });
+#endif
 
         // at least one device type MUST be enabled
         VerifyOrDie(!mRegistry.empty());

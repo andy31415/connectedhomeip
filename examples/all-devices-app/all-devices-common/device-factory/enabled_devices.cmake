@@ -45,6 +45,8 @@ set(ALL_DEVICES_DEVICE_SOURCES
     "${ALL_DEVICES_COMMON_DIR}/device/types/battery-storage/impl/SimulatedBatteryStorage.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/boolean-state-sensor/BooleanStateSensor.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/bridged-node/BridgedNode.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/types/camera/Camera.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/types/camera/impl/LoggingCamera.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/chime/Chime.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/closure/Closure.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/closure/impl/ClosureVariants.cpp"
@@ -132,6 +134,8 @@ set(ALL_DEVICES_DEVICE_SOURCES
     "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/RootNode.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/smoke-co-alarm/impl/LoggingOnlySmokeCoAlarm.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/smoke-co-alarm/SmokeCoAlarm.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/SnapshotCamera.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/impl/LoggingSnapshotCamera.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/soil-sensor/SoilSensor.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/soil-sensor/impl/IncreasingMoistureSoilSensor.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/types/solar-power/SolarPower.cpp"
@@ -162,6 +166,7 @@ set(ALL_DEVICES_DEVICE_SOURCES
     # Baseline for devices (not real device types)
     # keep-sorted: start
     "${ALL_DEVICES_COMMON_DIR}/binding-handler/BindingHandler.cpp"
+    "${ALL_DEVICES_COMMON_DIR}/device/capabilities/camera-av-stream-management/impl/LoggingCameraMediaController.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/capabilities/color-light/ColorLight.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/capabilities/color-light/impl/LoggingLightDriver.cpp"
     "${ALL_DEVICES_COMMON_DIR}/device/capabilities/color-light/impl/ColorConverter.cpp"
@@ -287,6 +292,29 @@ if(NOT _all_devices_all)
         string(TOUPPER "${_suffix}" _suffix)
         set("ALL_DEVICES_ENABLE_${_suffix}" 1)
     endforeach()
+endif()
+
+# Opt-in devices remain OFF by default on embedded targets even when
+# ALL_DEVICES_ENABLED_DEVICES is empty, unless explicitly requested or Kconfig-selected.
+foreach(_key
+        # keep-sorted: start
+        camera
+        snapshot-camera
+        # keep-sorted: end
+    )
+    string(REPLACE "-" "_" _suffix "${_key}")
+    string(TOUPPER "${_suffix}" _suffix)
+    set("ALL_DEVICES_ENABLE_${_suffix}" 0)
+    if(NOT _all_devices_all)
+        list(FIND ALL_DEVICES_ENABLED_DEVICES "${_key}" _opt_in_idx)
+        if(NOT _opt_in_idx EQUAL -1)
+            set("ALL_DEVICES_ENABLE_${_suffix}" 1)
+        endif()
+    endif()
+endforeach()
+
+if(_all_devices_all AND CONFIG_ALL_DEVICES_ENABLE_CAMERA)
+    set(ALL_DEVICES_ENABLE_CAMERA 1)
 endif()
 
 # ---------------------------------------------------------------------------

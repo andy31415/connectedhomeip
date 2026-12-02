@@ -28,6 +28,7 @@
 #include <devices/Types.h>
 #include <lib/core/CHIPError.h>
 #include <lib/core/DataModelTypes.h>
+#include <lib/support/CodeUtils.h>
 
 namespace chip {
 namespace app {
@@ -60,7 +61,11 @@ public:
 
     void UnregisterFeatureClusters(CodeDrivenDataModelProvider & provider);
 
-    Clusters::OTARequestorCluster & Cluster() { return mOtaRequestorCluster.Cluster(); }
+    Clusters::OTARequestorCluster & Cluster()
+    {
+        VerifyOrDie(mOtaRequestorCluster.IsConstructed());
+        return mOtaRequestorCluster.Cluster();
+    }
 
 private:
     Context mContext;

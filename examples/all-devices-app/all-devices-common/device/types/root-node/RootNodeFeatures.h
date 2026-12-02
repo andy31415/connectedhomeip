@@ -16,9 +16,6 @@
  */
 #pragma once
 
-#include <array>
-#include <cstddef>
-
 #include <app/clusters/general-commissioning-server/GeneralCommissioningCluster.h>
 #include <clusters/Descriptor/ClusterId.h>
 #include <data-model-providers/codedriven/CodeDrivenDataModelProvider.h>
@@ -51,40 +48,15 @@ namespace app {
 /// a feature has no clusters of its own (only extra device types / client
 /// clusters, like OTA Requestor), its Register/Unregister methods are no-ops.
 ///
-/// The composite device-type array and client-cluster array are assembled by
-/// `RootNodeWith` at compile time via `aggregate::ConcatArrays`.
+/// Features that can be enabled or disabled at runtime may additionally expose:
+///
+///   bool IsEnabled() const;
+///   Span<const DataModel::DeviceTypeEntry> ExtraDeviceTypes() const;
+///   Span<const ClusterId>                  ExtraClientClusters() const;
+///
+/// `RootNodeWith` sizes its storage from `kExtraDeviceTypes` / `kExtraClientClusters`
+/// at compile time and populates active entries at runtime only when `IsEnabled()`
+/// returns true (defaulting to enabled if `IsEnabled()` is not provided).
 
-namespace aggregate {
-
-/// Concatenate two `std::array` instances of the same element type.
-template <typename T, std::size_t N1, std::size_t N2>
-constexpr std::array<T, N1 + N2> ConcatArrays(const std::array<T, N1> & a, const std::array<T, N2> & b)
-{
-    std::array<T, N1 + N2> out{};
-    for (std::size_t i = 0; i < N1; ++i)
-    {
-        out[i] = a[i];
-    }
-    for (std::size_t i = 0; i < N2; ++i)
-    {
-        out[N1 + i] = b[i];
-    }
-    return out;
-}
-
-/// Fold N `std::array`s into a single concatenated array (compile time).
-template <typename T, std::size_t N>
-constexpr auto ConcatArrays(const std::array<T, N> & a)
-{
-    return a;
-}
-
-template <typename T, std::size_t N, typename... Rest>
-constexpr auto ConcatArrays(const std::array<T, N> & a, const Rest &... rest)
-{
-    return ConcatArrays(a, ConcatArrays(rest...));
-}
-
-} // namespace aggregate
 } // namespace app
 } // namespace chip
