@@ -208,6 +208,8 @@ void RunApplication(AppMainLoopImplementation * mainLoop = nullptr)
 #if CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
             .termsAndConditionsProvider = TermsAndConditionsManager::GetInstance(),
 #endif // CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
+            .caseSessionManager     = *Server::GetInstance().GetCASESessionManager(),
+            .interactionModelEngine = *InteractionModelEngine::GetInstance(),
     });
 
     SuccessOrDie(devices.Startup(AppOptions::GetDeviceTypeEntries()));

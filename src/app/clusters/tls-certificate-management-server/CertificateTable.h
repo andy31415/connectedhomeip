@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <app/data-model-provider/Provider.h>
 #include <app/storage/TableEntry.h>
 #include <clusters/TlsCertificateManagement/Structs.h>
 #include <crypto/CHIPCryptoPAL.h>
@@ -193,6 +194,11 @@ public:
      * @param[in] fabric The fabric to remove.
      */
     virtual CHIP_ERROR RemoveFabric(FabricIndex fabric) = 0;
+
+    /**
+     * @brief Removes all data and certificates associated with the specified fabric using the supplied provider.
+     */
+    virtual CHIP_ERROR RemoveFabric(DataModel::Provider & provider, FabricIndex fabric) { return RemoveFabric(fabric); }
 
 protected:
     static inline PersistenceBuffer<CHIP_CONFIG_TLS_PERSISTED_ROOT_CERT_BYTES> & GetBuffer(BufferedRootCert & bufferedCert)

@@ -23,6 +23,7 @@
 #include <device/types/air-purifier/AirPurifier.h>
 #include <device/types/boolean-state-sensor/BooleanStateSensor.h>
 #include <device/types/bridged-node/BridgedNode.h>
+#include <device/types/camera/Camera.h>
 #include <device/types/chime/Chime.h>
 #include <device/types/color-temperature-light/ColorTemperatureLight.h>
 #include <device/types/dimmable-light/DimmableLight.h>
@@ -61,6 +62,7 @@ void RegisterDeviceScreen(Speaker & device, DeviceScreenRegistry & registry);
 void RegisterDeviceScreen(WaterValve & device, DeviceScreenRegistry & registry);
 void RegisterDeviceScreen(BridgedNode & device, DeviceScreenRegistry & registry);
 void RegisterDeviceScreen(Aggregator & device, DeviceScreenRegistry & registry);
+void RegisterDeviceScreen(Camera & device, DeviceScreenRegistry & registry);
 
 // Fallback for device types that have no screen. Registers an entry without a render
 // function so the device still shows up in the list, marked as having no UI. The endpoint

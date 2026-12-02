@@ -16,136 +16,53 @@
  */
 #pragma once
 
-#include <lib/support/CodeUtils.h>
-#include <platform/CHIPDeviceConfig.h>
-
-#include <data-model-providers/codedriven/CodeDrivenDataModelProvider.h>
-#include <data-model-providers/codedriven/endpoint/EndpointInterfaceRegistry.h>
-#include <device/api/Interface.h>
-#include <devices/Types.h>
-
+#include <app/CASESessionManager.h>
+#include <app/InteractionModelEngine.h>
 #include <device/types/root-node/RootNode.h>
+#include <lib/support/BitFlags.h>
 
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI
-#include <device/types/root-node/WifiRootNode.h>
-#if CHIP_DEVICE_LAYER_TARGET_DARWIN
-#include <platform/Darwin/WiFi/NetworkCommissioningWiFiDriver.h>
-#else
-#include <platform/Linux/NetworkCommissioningDriver.h>
-#endif
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI_STATION
-#include <posix/emulated_network/EmulatedWiFiDriver.h>
-#endif
-#endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI
-
-#if CHIP_DEVICE_CONFIG_ENABLE_THREAD
-#include <device/types/root-node/ThreadRootNode.h> // nogncheck
-#if CHIP_SYSTEM_CONFIG_USE_OPENTHREAD_ENDPOINT
-#include <platform/OpenThread/GenericNetworkCommissioningThreadDriver.h> // nogncheck
-#else
-#include <platform/Linux/NetworkCommissioningDriver.h> // nogncheck
-#endif
-#endif // CHIP_DEVICE_CONFIG_ENABLE_THREAD
+#include <cstdint>
+#include <memory>
 
 namespace chip::app {
 
-/// Provides an application root node for darwin and linux.
+/// Application root node for POSIX (Linux and Darwin).
 ///
-/// In particular if the SDK supports WIFI, it will also provide the ability
-/// to enable wifi in the root node.
+/// Platform-specific AppRootNode.cpp instantiates only the selected transport
+/// driver and RootNodeWith composition so inactive root nodes are not allocated.
 class AppRootNode
 {
 public:
     enum class EnabledFeatures : uint32_t
     {
-        kNone = 0,
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI
-        kWiFi         = 0x01, // enable wifi support
-        kEmulatedWiFi = 0x02, // with kWiFi: use EmulatedWiFiDriver instead of the platform driver
-#endif
-#if CHIP_DEVICE_CONFIG_ENABLE_THREAD
-        kThread = 0x04, // enable thread support
-#endif
+        kNone           = 0,
+        kWiFi           = 0x01,
+        kEmulatedWiFi   = 0x02,
+        kThread         = 0x04,
+        kPowerSource    = 0x08,
+        kTimeSync       = 0x10,
+        kTls            = 0x20,
+        kTimeSyncClient = 0x40,
     };
 
-    AppRootNode(const RootNode::Context & context, BitFlags<EnabledFeatures> features = {}) :
-        mEnabledFeatures(features),
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI
-        mWiFiRootNode(context, WifiFeature::Context{ .wifiDriver = SelectedWiFiDriver() }),
-#endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI
-#if CHIP_DEVICE_CONFIG_ENABLE_THREAD
-        mThreadRootNode(context, ThreadFeature::Context{ .threadDriver = mThreadDriver }),
-#endif // CHIP_DEVICE_CONFIG_ENABLE_THREAD
-        mRootNode(context)
+    struct FeatureContext
     {
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI && CHIP_DEVICE_CONFIG_ENABLE_THREAD
-        VerifyOrDie(!(mEnabledFeatures.Has(EnabledFeatures::kWiFi) && mEnabledFeatures.Has(EnabledFeatures::kThread)));
-#endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI && CHIP_DEVICE_CONFIG_ENABLE_THREAD
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI && !CHIP_DEVICE_LAYER_TARGET_DARWIN
-        mWiFiDriver.Set5gSupport(true);
-#endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI && !CHIP_DEVICE_LAYER_TARGET_DARWIN
-    }
+        CASESessionManager & caseSessionManager;
+        InteractionModelEngine & interactionModelEngine;
+    };
 
-    RootNode & RootDevice()
-    {
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI
-        if (mEnabledFeatures.Has(EnabledFeatures::kWiFi))
-        {
-            return mWiFiRootNode;
-        }
-#endif
-#if CHIP_DEVICE_CONFIG_ENABLE_THREAD
-        if (mEnabledFeatures.Has(EnabledFeatures::kThread))
-        {
-            return mThreadRootNode;
-        }
-#endif
-        return mRootNode;
-    }
+    AppRootNode(const RootNode::Context & context, const FeatureContext & featureContext, BitFlags<EnabledFeatures> features = {});
+    ~AppRootNode();
 
+    AppRootNode(const AppRootNode &)             = delete;
+    AppRootNode & operator=(const AppRootNode &) = delete;
+
+    RootNode & RootDevice();
     RootNode & GetRootNode() { return RootDevice(); }
 
 private:
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI
-    DeviceLayer::NetworkCommissioning::WiFiDriver & SelectedWiFiDriver()
-    {
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI_STATION
-        if (mEnabledFeatures.Has(EnabledFeatures::kEmulatedWiFi))
-        {
-            return mEmulatedWiFiDriver;
-        }
-#endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI_STATION
-        return mWiFiDriver;
-    }
-#endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI
-
-    BitFlags<EnabledFeatures> mEnabledFeatures;
-
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI
-
-#if CHIP_DEVICE_LAYER_TARGET_DARWIN
-    DeviceLayer::NetworkCommissioning::DarwinWiFiDriver mWiFiDriver;
-#else
-    DeviceLayer::NetworkCommissioning::LinuxWiFiDriver mWiFiDriver;
-#endif // CHIP_DEVICE_LAYER_TARGET_DARWIN
-#if CHIP_DEVICE_CONFIG_ENABLE_WIFI_STATION
-    EmulatedWiFiDriver mEmulatedWiFiDriver;
-#endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI_STATION
-
-    WifiRootNode mWiFiRootNode;
-#endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI
-
-#if CHIP_DEVICE_CONFIG_ENABLE_THREAD
-#if CHIP_SYSTEM_CONFIG_USE_OPENTHREAD_ENDPOINT
-    DeviceLayer::NetworkCommissioning::GenericThreadDriver mThreadDriver;
-#else
-    DeviceLayer::NetworkCommissioning::LinuxThreadDriver mThreadDriver;
-#endif // CHIP_SYSTEM_CONFIG_USE_OPENTHREAD_ENDPOINT
-
-    ThreadRootNode mThreadRootNode;
-#endif // CHIP_DEVICE_CONFIG_ENABLE_THREAD
-
-    RootNode mRootNode;
+    struct Impl;
+    std::unique_ptr<Impl> mImpl;
 };
 
 } // namespace chip::app
