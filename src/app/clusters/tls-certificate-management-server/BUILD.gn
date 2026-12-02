@@ -29,16 +29,25 @@ source_set("certificate-table") {
 
 source_set("tls-certificate-management-server") {
   sources = [
+    "DefaultTLSCertificateManagementDelegate.cpp",
+    "DefaultTLSCertificateManagementDelegate.h",
     "TLSCertificateManagementCluster.cpp",
     "TLSCertificateManagementCluster.h",
   ]
 
-  deps = [
+  public_deps = [
     ":certificate-table",
-    "${chip_root}/src/app:interaction-model",
     "${chip_root}/src/app/server-cluster:server-cluster",
     "${chip_root}/src/credentials",
+    "${chip_root}/src/lib/core",
+    "${chip_root}/src/protocols",
     "${chip_root}/zzz_generated/app-common/clusters:all-headers",
     "${chip_root}/zzz_generated/app-common/clusters:all-metadata",
+  ]
+
+  deps = [
+    "${chip_root}/src/app:interaction-model",
+    "${chip_root}/src/crypto",
+    "${chip_root}/src/lib/support",
   ]
 }
