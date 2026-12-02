@@ -16,6 +16,7 @@
  */
 #include "DeviceFactoryPlatformOverride.h"
 #include "AppDeviceFactory.h"
+#include "CameraDeviceOverride.h"
 #include "sdkconfig.h"
 #include <app_config/enabled_devices.h>
 
@@ -38,6 +39,7 @@ void RegisterDeviceFactoryOverrides(TimerDelegate & timerDelegate, PersistentSto
     AppDeviceFactory::GetInstance().RegisterCreator(
         "chime", [&timerDelegate]() { return AppDeviceFactory::MakeDevice<BoardChime>(timerDelegate); });
 #endif
+    RegisterCameraDeviceOverride(timerDelegate);
 }
 
 } // namespace app

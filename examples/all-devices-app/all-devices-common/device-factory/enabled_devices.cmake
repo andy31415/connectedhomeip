@@ -306,6 +306,17 @@ foreach(_key
     set("ALL_DEVICES_ENABLE_${_suffix}" 0)
 endforeach()
 
+# Platforms may list opt-in device keys in ALL_DEVICES_DEFAULT_OPT_IN_DEVICES to
+# include them in the default (all-devices) build while still honoring an explicit
+# ALL_DEVICES_ENABLED_DEVICES filter.
+if(_all_devices_all AND ALL_DEVICES_DEFAULT_OPT_IN_DEVICES)
+    foreach(_device ${ALL_DEVICES_DEFAULT_OPT_IN_DEVICES})
+        string(REPLACE "-" "_" _suffix "${_device}")
+        string(TOUPPER "${_suffix}" _suffix)
+        set("ALL_DEVICES_ENABLE_${_suffix}" 1)
+    endforeach()
+endif()
+
 if(NOT _all_devices_all)
     foreach(_device ${ALL_DEVICES_ENABLED_DEVICES})
         string(REPLACE "-" "_" _suffix "${_device}")

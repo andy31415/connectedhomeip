@@ -24,10 +24,16 @@ get_filename_component(CHIP_ROOT "${CMAKE_SOURCE_DIR}/third_party/connectedhomei
 # always points to the actual source location of this file.
 get_filename_component(ALL_DEVICES_COMMON_DIR "${CMAKE_CURRENT_LIST_DIR}/../../all-devices-common" REALPATH)
 
+if (CONFIG_ALL_DEVICES_ENABLE_CAMERA)
+    list(APPEND ALL_DEVICES_DEFAULT_OPT_IN_DEVICES "camera")
+endif()
+
 include("${ALL_DEVICES_COMMON_DIR}/device-factory/enabled_devices.cmake")
 
 set(PRIV_INCLUDE_DIRS_LIST
                       "${CMAKE_CURRENT_LIST_DIR}"
+                      "${CMAKE_CURRENT_LIST_DIR}/root-node"
+                      "${CMAKE_CURRENT_LIST_DIR}/devices/camera"
                       "${ALL_DEVICES_COMMON_DIR}"
                       "${CHIP_ROOT}/examples/providers"
                       "${CMAKE_CURRENT_BINARY_DIR}"  # for generated app_config/enabled_devices.h
@@ -63,6 +69,24 @@ if (CONFIG_ENABLE_MATTER_OVER_THREAD)
     list(APPEND APP_TOPLEVEL_EXTRA_SRCS "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/features/ThreadFeature.cpp")
 else()
     list(APPEND APP_TOPLEVEL_EXTRA_SRCS "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/features/WifiFeature.cpp")
+endif()
+
+if (CONFIG_ALL_DEVICES_ENABLE_CAMERA AND ALL_DEVICES_ENABLE_CAMERA)
+    if (NOT CONFIG_DEVICE_TYPE_M5STACK_CORES3)
+        message(FATAL_ERROR "CONFIG_ALL_DEVICES_ENABLE_CAMERA is only supported on M5Stack CoreS3")
+    endif()
+    list(APPEND APP_TOPLEVEL_EXTRA_SRCS
+        "${CMAKE_CURRENT_LIST_DIR}/root-node/CameraRootNodeFactory.cpp"
+        "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/features/PowerSourceFeature.cpp"
+        "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/features/TimeSynchronizationFeature.cpp"
+        "${ALL_DEVICES_COMMON_DIR}/device/types/root-node/features/TlsFeature.cpp"
+        "${CHIP_ROOT}/src/app/clusters/tls-certificate-management-server/DefaultTLSCertificateManagementDelegate.cpp"
+        "${CHIP_ROOT}/src/app/clusters/tls-client-management-server/DefaultTLSClientManagementDelegate.cpp"
+    )
+else()
+    list(APPEND APP_TOPLEVEL_EXTRA_SRCS
+        "${CMAKE_CURRENT_LIST_DIR}/root-node/WifiRootNodeFactory.cpp"
+    )
 endif()
 
 set(SRC_DIRS_LIST
@@ -115,6 +139,20 @@ if (CONFIG_HAVE_SPEAKER)
     else()
         message(FATAL_ERROR "CONFIG_HAVE_SPEAKER is set but no chime audio sink exists for this board")
     endif()
+endif()
+
+if (CONFIG_ALL_DEVICES_ENABLE_CAMERA AND ALL_DEVICES_ENABLE_CAMERA)
+    list(APPEND BOARD_SRCS
+        "${ALL_DEVICES_COMMON_DIR}/device/capabilities/camera-av-stream-management/MediaFrameDispatcher.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/devices/camera/CoreS3MediaController.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/devices/camera/Esp32PeerConnection.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/devices/camera/CoreS3Camera.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/devices/camera/CoreS3CameraOverride.cpp"
+    )
+else()
+    list(APPEND BOARD_SRCS
+        "${CMAKE_CURRENT_LIST_DIR}/devices/camera/NoCameraOverride.cpp"
+    )
 endif()
 
 set(BOARD_REQUIRES)

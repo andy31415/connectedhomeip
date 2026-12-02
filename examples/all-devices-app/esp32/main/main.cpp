@@ -30,8 +30,8 @@
 #include <device-factory/DeviceFactory.h>
 #include <device/api/allocator/ConsecutiveEndpointIdAllocator.h>
 #include <device/api/allocator/DynamicEndpointIdAllocator.h>
+#include "AppRootNodeFactory.h"
 #include <device/capabilities/identify/LoggingIdentifyDelegate.h>
-#include <device/types/root-node/WifiRootNode.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_system.h>
@@ -271,35 +271,55 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         return nullptr;
     }
 
-    gRootNode = std::make_unique<WifiRootNode>(
-        RootNode::Context {
-            .commissioningWindowManager     = Server::GetInstance().GetCommissioningWindowManager(),   //
-                .configurationManager       = DeviceLayer::ConfigurationMgr(),                         //
-                .deviceControlServer        = DeviceLayer::DeviceControlServer::DeviceControlSvr(),    //
-                .fabricTable                = Server::GetInstance().GetFabricTable(),                  //
-                .accessControl              = Server::GetInstance().GetAccessControl(),                //
-                .persistentStorage          = Server::GetInstance().GetPersistentStorage(),            //
-                .failSafeContext            = Server::GetInstance().GetFailSafeContext(),              //
-                .deviceInstanceInfoProvider = *provider,                                               //
-                .platformManager            = DeviceLayer::PlatformMgr(),                              //
-                .groupDataProvider          = gGroupDataProvider,                                      //
-                .sessionManager             = Server::GetInstance().GetSecureSessionManager(),         //
-                .dnssdServer                = DnssdServer::Instance(),                                 //
-                .deviceLoadStatusProvider   = *InteractionModelEngine::GetInstance(),                  //
-                .diagnosticDataProvider     = DeviceLayer::GetDiagnosticDataProvider(),                //
-                .testEventTriggerDelegate   = testEventTriggerDelegate,                                //
-                .dacProvider                = *Credentials::GetDeviceAttestationCredentialsProvider(), //
-                .eventManagement            = EventManagement::GetInstance(),                          //
-                .timerDelegate              = gTimerDelegate,                                          //
-                .minGuaranteedSubscriptionsPerFabric =
-                    InteractionModelEngine::GetInstance()->GetMinGuaranteedSubscriptionsPerFabric(), //
+    RootNode::Context rootContext{
+        .commissioningWindowManager          = Server::GetInstance().GetCommissioningWindowManager(),                           //
+        .configurationManager                = DeviceLayer::ConfigurationMgr(),                                                 //
+        .deviceControlServer                 = DeviceLayer::DeviceControlServer::DeviceControlSvr(),                            //
+        .fabricTable                         = Server::GetInstance().GetFabricTable(),                                          //
+        .accessControl                       = Server::GetInstance().GetAccessControl(),                                        //
+        .persistentStorage                   = Server::GetInstance().GetPersistentStorage(),                                    //
+        .failSafeContext                     = Server::GetInstance().GetFailSafeContext(),                                      //
+        .deviceInstanceInfoProvider          = *provider,                                                                       //
+        .platformManager                     = DeviceLayer::PlatformMgr(),                                                      //
+        .groupDataProvider                   = gGroupDataProvider,                                                              //
+        .sessionManager                      = Server::GetInstance().GetSecureSessionManager(),                                 //
+        .dnssdServer                         = DnssdServer::Instance(),                                                         //
+        .deviceLoadStatusProvider            = *InteractionModelEngine::GetInstance(),                                          //
+        .diagnosticDataProvider              = DeviceLayer::GetDiagnosticDataProvider(),                                        //
+        .testEventTriggerDelegate            = testEventTriggerDelegate,                                                        //
+        .dacProvider                         = *Credentials::GetDeviceAttestationCredentialsProvider(),                         //
+        .eventManagement                     = EventManagement::GetInstance(),                                                  //
+        .timerDelegate                       = gTimerDelegate,                                                                  //
+        .minGuaranteedSubscriptionsPerFabric = InteractionModelEngine::GetInstance()->GetMinGuaranteedSubscriptionsPerFabric(), //
 #if CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
-                .termsAndConditionsProvider = TermsAndConditionsManager::GetInstance(),
+        .termsAndConditionsProvider = TermsAndConditionsManager::GetInstance(),
 #endif // CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
-        },
-        WifiFeature::Context{
-            .wifiDriver = sWiFiDriver,
-        });
+    };
+
+    auto & deviceFactory          = AppDeviceFactory::GetInstance();
+    auto resolveDefaultDeviceType = [&deviceFactory]() -> std::string {
+        for (const auto & dev : deviceFactory.SupportedDeviceTypes())
+        {
+            if (dev != "aggregator" && dev != "bridged-node")
+            {
+                return dev;
+            }
+        }
+        return deviceFactory.GetDefaultDevice();
+    };
+
+    const bool aggregatorAvailable = deviceFactory.IsValidDevice("aggregator") && deviceFactory.IsValidDevice("bridged-node");
+    if ((gDeviceType == "*" || gDeviceType == "aggregator") && !aggregatorAvailable)
+    {
+        SetActiveDeviceType(resolveDefaultDeviceType());
+    }
+    else if (gDeviceType != "*" && gDeviceType != "aggregator" &&
+             (gDeviceType.empty() || !deviceFactory.IsValidDevice(gDeviceType)))
+    {
+        SetActiveDeviceType(resolveDefaultDeviceType());
+    }
+
+    gRootNode = CreateAppRootNode(rootContext, sWiFiDriver, gDeviceType);
 
     ConsecutiveEndpointIdAllocator rootAllocator(kRootEndpointId);
     err = gRootNode->Register(rootAllocator, dataModelProvider);
@@ -309,7 +329,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         return nullptr;
     }
 
-    AppDeviceFactory::GetInstance().Init(AppDeviceFactory::Context{
+    deviceFactory.Init(AppDeviceFactory::Context{
         .groupDataProvider        = gGroupDataProvider,
         .fabricTable              = Server::GetInstance().GetFabricTable(),
         .timerDelegate            = gTimerDelegate,
@@ -327,7 +347,6 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         .caseSessionManager       = *Server::GetInstance().GetCASESessionManager(),
     });
 
-    auto & deviceFactory = AppDeviceFactory::GetInstance();
     gConstructedDevices.clear();
 
     DynamicEndpointIdAllocator endpointIdAllocator;
@@ -335,146 +354,92 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
 
     if (gDeviceType == "*" || gDeviceType == "aggregator")
     {
-        if (deviceFactory.IsValidDevice("aggregator") && deviceFactory.IsValidDevice("bridged-node"))
+        auto aggregator = deviceFactory.Create("aggregator");
+        if (aggregator.device == nullptr)
         {
-            auto aggregator = deviceFactory.Create("aggregator");
-            if (aggregator.device == nullptr)
+            ESP_LOGE(TAG, "Failed to create aggregator");
+            return nullptr;
+        }
+        EndpointId aggregatorEp = endpointIdAllocator.Allocate();
+        endpointIdAllocator.ForceNext(aggregatorEp);
+        ESP_LOGI(TAG, "Registering aggregator on endpoint %u", aggregatorEp);
+        err = aggregator.Register(endpointIdAllocator, dataModelProvider, EndpointComposition::WithParent(kInvalidEndpointId));
+        if (err != CHIP_NO_ERROR)
+        {
+            ESP_LOGE(TAG, "Failed to register aggregator on endpoint %u: %" CHIP_ERROR_FORMAT, aggregatorEp, err.Format());
+            return nullptr;
+        }
+        gConstructedDevices.push_back(std::move(aggregator.device));
+
+        unsigned int createdCount = 0;
+        unsigned int skippedCount = 0;
+
+        for (const auto & deviceType : deviceFactory.SupportedDeviceTypes())
+        {
+            if (deviceType == "aggregator" || deviceType == "bridged-node")
             {
-                ESP_LOGE(TAG, "Failed to create aggregator");
-                return nullptr;
+                continue;
             }
-            EndpointId aggregatorEp = endpointIdAllocator.Allocate();
-            endpointIdAllocator.ForceNext(aggregatorEp);
-            ESP_LOGI(TAG, "Registering aggregator on endpoint %u", aggregatorEp);
-            err = aggregator.Register(endpointIdAllocator, dataModelProvider, EndpointComposition::WithParent(kInvalidEndpointId));
+
+            size_t freeInternalHeap = heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+            if (freeInternalHeap < kMinFreeInternalHeap)
+            {
+                ESP_LOGW(TAG, "Not creating '%s': low internal heap (%u bytes free, threshold %u bytes)", deviceType.c_str(),
+                         static_cast<unsigned int>(freeInternalHeap), static_cast<unsigned int>(kMinFreeInternalHeap));
+                skippedCount++;
+                continue;
+            }
+
+            auto bridgedNode = deviceFactory.Create("bridged-node", KebabCaseToTitleCase(deviceType));
+            if (bridgedNode.device == nullptr)
+            {
+                ESP_LOGE(TAG, "Failed to create bridged-node for '%s'", deviceType.c_str());
+                skippedCount++;
+                continue;
+            }
+            EndpointId bnEp = endpointIdAllocator.Allocate();
+            endpointIdAllocator.ForceNext(bnEp);
+            ESP_LOGI(TAG, "Registering bridged-node for '%s' on endpoint %u (parent %u)", deviceType.c_str(), bnEp, aggregatorEp);
+            err = bridgedNode.Register(endpointIdAllocator, dataModelProvider, EndpointComposition::WithParent(aggregatorEp));
             if (err != CHIP_NO_ERROR)
             {
-                ESP_LOGE(TAG, "Failed to register aggregator on endpoint %u: %" CHIP_ERROR_FORMAT, aggregatorEp, err.Format());
-                return nullptr;
+                ESP_LOGE(TAG, "Failed to register bridged-node for '%s' on endpoint %u: %" CHIP_ERROR_FORMAT, deviceType.c_str(),
+                         bnEp, err.Format());
+                skippedCount++;
+                continue;
             }
-            gConstructedDevices.push_back(std::move(aggregator.device));
 
-            unsigned int createdCount = 0;
-            unsigned int skippedCount = 0;
-
-            for (const auto & deviceType : deviceFactory.SupportedDeviceTypes())
+            auto device = deviceFactory.Create(deviceType);
+            if (device.device == nullptr)
             {
-                if (deviceType == "aggregator" || deviceType == "bridged-node")
-                {
-                    continue;
-                }
-
-                size_t freeInternalHeap = heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
-                if (freeInternalHeap < kMinFreeInternalHeap)
-                {
-                    ESP_LOGW(TAG, "Not creating '%s': low internal heap (%u bytes free, threshold %u bytes)", deviceType.c_str(),
-                             static_cast<unsigned int>(freeInternalHeap), static_cast<unsigned int>(kMinFreeInternalHeap));
-                    skippedCount++;
-                    continue;
-                }
-
-                auto bridgedNode = deviceFactory.Create("bridged-node", KebabCaseToTitleCase(deviceType));
-                if (bridgedNode.device == nullptr)
-                {
-                    ESP_LOGE(TAG, "Failed to create bridged-node for '%s'", deviceType.c_str());
-                    skippedCount++;
-                    continue;
-                }
-                EndpointId bnEp = endpointIdAllocator.Allocate();
-                endpointIdAllocator.ForceNext(bnEp);
-                ESP_LOGI(TAG, "Registering bridged-node for '%s' on endpoint %u (parent %u)", deviceType.c_str(), bnEp,
-                         aggregatorEp);
-                err = bridgedNode.Register(endpointIdAllocator, dataModelProvider, EndpointComposition::WithParent(aggregatorEp));
-                if (err != CHIP_NO_ERROR)
-                {
-                    ESP_LOGE(TAG, "Failed to register bridged-node for '%s' on endpoint %u: %" CHIP_ERROR_FORMAT,
-                             deviceType.c_str(), bnEp, err.Format());
-                    skippedCount++;
-                    continue;
-                }
-
-                auto device = deviceFactory.Create(deviceType);
-                if (device.device == nullptr)
-                {
-                    ESP_LOGE(TAG, "Failed to create device '%s'", deviceType.c_str());
-                    bridgedNode.device->Unregister(dataModelProvider);
-                    skippedCount++;
-                    continue;
-                }
-                ESP_LOGI(TAG, "Registering device '%s' with parent %u", deviceType.c_str(), bnEp);
-                err = device.Register(endpointIdAllocator, dataModelProvider, EndpointComposition::WithParent(bnEp));
-                if (err != CHIP_NO_ERROR)
-                {
-                    ESP_LOGE(TAG, "Failed to register device '%s' with parent %u: %" CHIP_ERROR_FORMAT, deviceType.c_str(), bnEp,
-                             err.Format());
-                    bridgedNode.device->Unregister(dataModelProvider);
-                    skippedCount++;
-                    continue;
-                }
-
-                gConstructedDevices.push_back(std::move(bridgedNode.device));
-                gConstructedDevices.push_back(std::move(device.device));
-                createdCount++;
+                ESP_LOGE(TAG, "Failed to create device '%s'", deviceType.c_str());
+                bridgedNode.device->Unregister(dataModelProvider);
+                skippedCount++;
+                continue;
             }
-            ESP_LOGI(TAG,
-                     "Aggregator initialization complete: %u bridged devices created, %u devices skipped (remaining internal heap: "
-                     "%u bytes)",
-                     createdCount, skippedCount,
-                     static_cast<unsigned int>(heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL)));
-        }
-        else
-        {
-            std::string defaultDevName;
-            for (const auto & dev : deviceFactory.SupportedDeviceTypes())
-            {
-                if (dev != "aggregator" && dev != "bridged-node")
-                {
-                    defaultDevName = dev;
-                    break;
-                }
-            }
-            if (defaultDevName.empty())
-            {
-                defaultDevName = deviceFactory.GetDefaultDevice();
-            }
-            SetActiveDeviceType(defaultDevName);
-            auto defaultDevice = deviceFactory.Create(defaultDevName);
-            if (defaultDevice.device == nullptr)
-            {
-                ESP_LOGE(TAG, "Failed to create default device %s", defaultDevName.c_str());
-                return nullptr;
-            }
-            endpointIdAllocator.ForceNext(CONFIG_ALL_DEVICES_ENDPOINT);
-            ESP_LOGI(TAG, "Registering default device '%s' on endpoint %u", defaultDevName.c_str(),
-                     static_cast<unsigned int>(CONFIG_ALL_DEVICES_ENDPOINT));
-            err = defaultDevice.Register(endpointIdAllocator, dataModelProvider);
+            ESP_LOGI(TAG, "Registering device '%s' with parent %u", deviceType.c_str(), bnEp);
+            err = device.Register(endpointIdAllocator, dataModelProvider, EndpointComposition::WithParent(bnEp));
             if (err != CHIP_NO_ERROR)
             {
-                ESP_LOGE(TAG, "Failed to register default device '%s': %" CHIP_ERROR_FORMAT, defaultDevName.c_str(), err.Format());
-                return nullptr;
+                ESP_LOGE(TAG, "Failed to register device '%s' with parent %u: %" CHIP_ERROR_FORMAT, deviceType.c_str(), bnEp,
+                         err.Format());
+                bridgedNode.device->Unregister(dataModelProvider);
+                skippedCount++;
+                continue;
             }
-            gConstructedDevices.push_back(std::move(defaultDevice.device));
+
+            gConstructedDevices.push_back(std::move(bridgedNode.device));
+            gConstructedDevices.push_back(std::move(device.device));
+            createdCount++;
         }
+        ESP_LOGI(TAG,
+                 "Aggregator initialization complete: %u bridged devices created, %u devices skipped (remaining internal heap: "
+                 "%u bytes)",
+                 createdCount, skippedCount,
+                 static_cast<unsigned int>(heap_caps_get_free_size(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL)));
     }
     else
     {
-        if (gDeviceType.empty() || !deviceFactory.IsValidDevice(gDeviceType))
-        {
-            std::string fallback;
-            for (const auto & dev : deviceFactory.SupportedDeviceTypes())
-            {
-                if (dev != "aggregator" && dev != "bridged-node")
-                {
-                    fallback = dev;
-                    break;
-                }
-            }
-            if (fallback.empty())
-            {
-                fallback = deviceFactory.GetDefaultDevice();
-            }
-            SetActiveDeviceType(std::move(fallback));
-        }
         auto device = deviceFactory.Create(gDeviceType);
         if (device.device == nullptr)
         {
