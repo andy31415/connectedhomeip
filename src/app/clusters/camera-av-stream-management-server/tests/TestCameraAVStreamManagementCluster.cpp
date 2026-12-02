@@ -1953,4 +1953,24 @@ TEST_F(TestCameraAVStreamManagementCluster, TestStartupValidatesFeatureConfigura
     EXPECT_EQ(invalidServer.Startup(mClusterTester.GetServerClusterContext()), CHIP_ERROR_INVALID_ARGUMENT);
 }
 
+TEST_F(TestCameraAVStreamManagementCluster, TestStartupValidatesDefaultVolumeAndRotationBounds)
+{
+    auto badSpeakerArgs                                   = MakeInitArguments(mMockDelegate);
+    badSpeakerArgs.defaultAttributeValues.speakerMinLevel = 50;
+    badSpeakerArgs.defaultAttributeValues.speakerMaxLevel = 40;
+    CameraAVStreamManagementCluster badSpeakerServer(std::move(badSpeakerArgs));
+    EXPECT_EQ(badSpeakerServer.Startup(mClusterTester.GetServerClusterContext()), CHIP_ERROR_INVALID_ARGUMENT);
+
+    auto badMicArgs                                      = MakeInitArguments(mMockDelegate);
+    badMicArgs.defaultAttributeValues.microphoneMinLevel = 50;
+    badMicArgs.defaultAttributeValues.microphoneMaxLevel = 40;
+    CameraAVStreamManagementCluster badMicServer(std::move(badMicArgs));
+    EXPECT_EQ(badMicServer.Startup(mClusterTester.GetServerClusterContext()), CHIP_ERROR_INVALID_ARGUMENT);
+
+    auto badRotArgs                                 = MakeInitArguments(mMockDelegate);
+    badRotArgs.defaultAttributeValues.imageRotation = 360;
+    CameraAVStreamManagementCluster badRotServer(std::move(badRotArgs));
+    EXPECT_EQ(badRotServer.Startup(mClusterTester.GetServerClusterContext()), CHIP_ERROR_INVALID_ARGUMENT);
+}
+
 } // namespace
