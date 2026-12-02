@@ -20,6 +20,7 @@
 #include "devices/AggregatorScreen.h"
 #include "devices/BooleanStateSensorScreen.h"
 #include "devices/BridgedNodeScreen.h"
+#include "devices/CameraScreen.h"
 #include "devices/ChimeScreen.h"
 #include "devices/ColorLightScreen.h"
 #include "devices/DimmableLoadScreen.h"
@@ -260,6 +261,15 @@ void RegisterDeviceScreen(Aggregator & device, DeviceScreenRegistry & registry)
         .title      = "Aggregator",
         .endpointId = device.GetEndpointId(),
         .renderFn   = [&device](lv_obj_t * parent) { ShowAggregatorScreen(parent, device); },
+    });
+}
+
+void RegisterDeviceScreen(Camera & device, DeviceScreenRegistry & registry)
+{
+    registry.Register({
+        .title      = "Camera",
+        .endpointId = device.GetEndpointId(),
+        .renderFn   = [&device](lv_obj_t * parent) { ShowCameraScreen(parent, device); },
     });
 }
 

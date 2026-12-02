@@ -183,6 +183,31 @@ CHIP_ERROR CameraAVStreamManagementCluster::ValidateConfiguration() const
                          mPath.mEndpointId));
     }
 
+    if (HasFeature(Feature::kSpeaker))
+    {
+        VerifyOrReturnError(
+            mSpeakerMaxLevel <= kMaxSpeakerLevel && mSpeakerMinLevel <= mSpeakerMaxLevel &&
+                mSpeakerVolumeLevel >= mSpeakerMinLevel && mSpeakerVolumeLevel <= mSpeakerMaxLevel,
+            CHIP_ERROR_INVALID_ARGUMENT,
+            ChipLogError(Zcl, "CameraAVStreamMgmt[ep=%d]: Invalid default speaker volume bounds", mPath.mEndpointId));
+    }
+
+    if (HasFeature(Feature::kAudio))
+    {
+        VerifyOrReturnError(
+            mMicrophoneMaxLevel <= kMaxMicrophoneLevel && mMicrophoneMinLevel <= mMicrophoneMaxLevel &&
+                mMicrophoneVolumeLevel >= mMicrophoneMinLevel && mMicrophoneVolumeLevel <= mMicrophoneMaxLevel,
+            CHIP_ERROR_INVALID_ARGUMENT,
+            ChipLogError(Zcl, "CameraAVStreamMgmt[ep=%d]: Invalid default microphone volume bounds", mPath.mEndpointId));
+    }
+
+    if (SupportsOptAttr(OptionalAttribute::kImageRotation))
+    {
+        VerifyOrReturnError(
+            mImageRotation <= kMaxImageRotationDegrees, CHIP_ERROR_INVALID_ARGUMENT,
+            ChipLogError(Zcl, "CameraAVStreamMgmt[ep=%d]: Invalid default imageRotation %u", mPath.mEndpointId, mImageRotation));
+    }
+
     return CHIP_NO_ERROR;
 }
 
