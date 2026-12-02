@@ -24,7 +24,10 @@ source_set("certificate-table") {
 
   sources = [ "CertificateTableImpl.cpp" ]
 
-  public_deps = [ "${chip_root}/src/app/storage:fabric-table" ]
+  public_deps = [
+    "${chip_root}/src/app/data-model-provider",
+    "${chip_root}/src/app/storage:fabric-table",
+  ]
 }
 
 source_set("tls-certificate-management-server") {
@@ -33,12 +36,38 @@ source_set("tls-certificate-management-server") {
     "TLSCertificateManagementCluster.h",
   ]
 
-  deps = [
+  public_deps = [
     ":certificate-table",
-    "${chip_root}/src/app:interaction-model",
     "${chip_root}/src/app/server-cluster:server-cluster",
     "${chip_root}/src/credentials",
+    "${chip_root}/src/lib/core",
+    "${chip_root}/src/protocols",
     "${chip_root}/zzz_generated/app-common/clusters:all-headers",
     "${chip_root}/zzz_generated/app-common/clusters:all-metadata",
+  ]
+
+  deps = [
+    "${chip_root}/src/app:interaction-model",
+    "${chip_root}/src/crypto",
+    "${chip_root}/src/lib/support",
+  ]
+}
+
+source_set("default-delegate") {
+  sources = [
+    "DefaultTLSCertificateManagementDelegate.cpp",
+    "DefaultTLSCertificateManagementDelegate.h",
+  ]
+
+  public_deps = [
+    ":certificate-table",
+    ":tls-certificate-management-server",
+    "${chip_root}/src/lib/core",
+    "${chip_root}/src/protocols",
+  ]
+
+  deps = [
+    "${chip_root}/src/crypto",
+    "${chip_root}/src/lib/support",
   ]
 }

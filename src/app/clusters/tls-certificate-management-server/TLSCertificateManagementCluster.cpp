@@ -64,6 +64,19 @@ constexpr CommandId kGeneratedCommands[] = {
     Commands::FindClientCertificateResponse::Id,    Commands::LookupClientCertificateResponse::Id,
 };
 
+static Status ValidateCertificateTime(ByteSpan certificate)
+{
+#if CHIP_SYSTEM_CONFIG_PLATFORM_PROVIDES_TIME
+    if (Crypto::IsCertificateValidAtCurrentTime(certificate) != CHIP_NO_ERROR)
+    {
+        return Status::DynamicConstraintError;
+    }
+#else
+    (void) certificate;
+#endif
+    return Status::Success;
+}
+
 TLSCertificateManagementCluster::TLSCertificateManagementCluster(const Context & context, EndpointId endpointId,
                                                                  TLSCertificateManagementDelegate & delegate,
                                                                  Tls::CertificateDependencyChecker & dependencyChecker,
@@ -89,9 +102,22 @@ CHIP_ERROR TLSCertificateManagementCluster::Startup(ServerClusterContext & conte
     ChipLogProgress(DataManagement, "TLSCertificateManagementCluster: initializing");
     ReturnErrorOnFailure(DefaultServerCluster::Startup(context));
 
-    ReturnErrorOnFailure(mCertificateTable.Init(context.storage));
+    CHIP_ERROR err = mCertificateTable.Init(context.storage);
+    if (err != CHIP_NO_ERROR)
+    {
+        DefaultServerCluster::Shutdown(ClusterShutdownType::kClusterShutdown);
+        return err;
+    }
 
-    return mContext.fabricTable.AddFabricDelegate(this);
+    err = mContext.fabricTable.AddFabricDelegate(this);
+    if (err != CHIP_NO_ERROR)
+    {
+        mCertificateTable.Finish();
+        DefaultServerCluster::Shutdown(ClusterShutdownType::kClusterShutdown);
+        return err;
+    }
+
+    return CHIP_NO_ERROR;
 }
 
 void TLSCertificateManagementCluster::Shutdown(ClusterShutdownType shutdownType)
@@ -263,12 +289,7 @@ TLSCertificateManagementCluster::HandleProvisionRootCertificate(CommandHandler &
         VerifyOrReturnError(mCertificateTable.HasRootCertificateEntry(fabric, caid) == CHIP_NO_ERROR, Status::NotFound);
     }
 
-#if CHIP_SYSTEM_CONFIG_PLATFORM_PROVIDES_TIME
-    if (Crypto::IsCertificateValidAtCurrentTime(req.certificate) != CHIP_NO_ERROR)
-    {
-        return Status::DynamicConstraintError;
-    }
-#endif
+    VerifyOrReturnError(ValidateCertificateTime(req.certificate) == Status::Success, Status::DynamicConstraintError);
 
     ProvisionRootCertificateResponse::Type response;
     auto status = mDelegate.ProvisionRootCert(mPath.mEndpointId, fabric, req, response.caid);
@@ -397,6 +418,10 @@ TLSCertificateManagementCluster::HandleGenerateClientCsr(CommandHandler & comman
         VerifyOrReturnError(mCertificateTable.GetClientCertificateCount(fabric, numClientCerts) == CHIP_NO_ERROR, Status::Failure);
         VerifyOrReturnError(numClientCerts < mMaxClientCertificates, Status::ResourceExhausted);
     }
+    else
+    {
+        VerifyOrReturnError(req.ccdid.Value() <= kMaxClientCertId, Status::ConstraintError);
+    }
 
     auto status = mDelegate.GenerateClientCsr(mPath.mEndpointId, fabric, req, [&](auto & response) -> Status {
         VerifyOrDieWithMsg(response.ccdid <= kMaxClientCertId, NotSpecified, "Spec requires CCDID to be <= kMaxClientCertId");
@@ -425,12 +450,7 @@ TLSCertificateManagementCluster::HandleProvisionClientCertificate(CommandHandler
     VerifyOrReturnError(req.ccdid <= kMaxClientCertId, Status::ConstraintError);
     VerifyOrReturnError(req.clientCertificate.size() <= kSpecMaxCertBytes, Status::ConstraintError);
 
-#if CHIP_SYSTEM_CONFIG_PLATFORM_PROVIDES_TIME
-    if (Crypto::IsCertificateValidAtCurrentTime(req.clientCertificate) != CHIP_NO_ERROR)
-    {
-        return Status::DynamicConstraintError;
-    }
-#endif
+    VerifyOrReturnError(ValidateCertificateTime(req.clientCertificate) == Status::Success, Status::DynamicConstraintError);
 
     size_t intermediateSize;
     VerifyOrReturnError(req.intermediateCertificates.ComputeSize(&intermediateSize) == CHIP_NO_ERROR, Status::InvalidCommand);
@@ -441,7 +461,7 @@ TLSCertificateManagementCluster::HandleProvisionClientCertificate(CommandHandler
     {
         auto & cert = srcIter.GetValue();
         VerifyOrReturnError(cert.size() <= kSpecMaxCertBytes, Status::ConstraintError);
-        VerifyOrReturnError(Crypto::IsCertificateValidAtCurrentTime(cert) == CHIP_NO_ERROR, Status::DynamicConstraintError);
+        VerifyOrReturnError(ValidateCertificateTime(cert) == Status::Success, Status::DynamicConstraintError);
     }
     VerifyOrReturnError(srcIter.GetStatus() == CHIP_NO_ERROR, Status::InvalidAction);
 
@@ -582,6 +602,7 @@ CHIP_ERROR TLSCertificateManagementCluster::Attributes(const ConcreteClusterPath
 
 void TLSCertificateManagementCluster::OnFabricRemoved(const FabricTable & fabricTable, FabricIndex fabricIndex)
 {
-    ReturnAndLogOnFailure(mCertificateTable.RemoveFabric(fabricIndex), Zcl, "Failed to remove TLS certificate data for fabric 0x%x",
-                          fabricIndex);
+    VerifyOrReturn(DefaultServerCluster::mContext != nullptr);
+    ReturnAndLogOnFailure(mCertificateTable.RemoveFabric(DefaultServerCluster::mContext->provider, fabricIndex), Zcl,
+                          "Failed to remove TLS certificate data for fabric 0x%x", fabricIndex);
 }
