@@ -143,6 +143,7 @@ public:
 #endif // CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
         bool enablePowerSource                          = false;
         bool enableTimeSync                             = false;
+        bool enableTls                                  = false;
         CASESessionManager * caseSessionManager         = nullptr;
         InteractionModelEngine * interactionModelEngine = nullptr;
     };

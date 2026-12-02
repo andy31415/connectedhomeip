@@ -431,8 +431,9 @@ CHIP_ERROR CertificateTableImpl::GetRootCertificateEntry(FabricIndex fabric_inde
 CHIP_ERROR CertificateTableImpl::HasRootCertificateEntry(FabricIndex fabric_index, TLSCAID id)
 {
     CertificateId localId(id);
+    VerifyOrReturnError(localId.IsValid(), CHIP_ERROR_NOT_FOUND);
     EntryIndex unused;
-    return mRootCertificates.FindTableEntry(fabric_index, id, unused);
+    return mRootCertificates.FindTableEntry(fabric_index, localId, unused);
 }
 
 CHIP_ERROR CertificateTableImpl::IterateRootCertificates(FabricIndex fabric, BufferedRootCert & store,
@@ -542,6 +543,7 @@ CHIP_ERROR CertificateTableImpl::GetClientCertificateEntry(FabricIndex fabric_in
 CHIP_ERROR CertificateTableImpl::HasClientCertificateEntry(FabricIndex fabric_index, TLSCCDID id)
 {
     CertificateId localId(id);
+    VerifyOrReturnError(localId.IsValid(), CHIP_ERROR_NOT_FOUND);
     EntryIndex unused;
     return mClientCertificates.FindTableEntry(fabric_index, localId, unused);
 }

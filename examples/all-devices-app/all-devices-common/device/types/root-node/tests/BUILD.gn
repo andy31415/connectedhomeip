@@ -29,6 +29,7 @@ if (chip_build_tests) {
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:power-source",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:root-node",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:time-sync",
+      "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:tls",
       "${chip_root}/src/app/data-model-provider/tests:encode-decode",
       "${chip_root}/src/app/server-cluster/testing",
       "${chip_root}/src/credentials",

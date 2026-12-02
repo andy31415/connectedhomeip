@@ -30,6 +30,7 @@
 #include <device/types/root-node/RootNodeWith.h>
 #include <device/types/root-node/features/PowerSourceFeature.h>
 #include <device/types/root-node/features/TimeSynchronizationFeature.h>
+#include <device/types/root-node/features/TlsFeature.h>
 #include <lib/support/Span.h>
 
 #if CHIP_DEVICE_CONFIG_ENABLE_WIFI
@@ -74,6 +75,7 @@ public:
 #endif
         kPowerSource    = 0x08, // enable Power Source cluster on root node
         kTimeSync       = 0x10, // enable Time Synchronization cluster on root node (TZ)
+        kTls            = 0x20, // enable TLS Certificate & Client Management clusters on root node
         kTimeSyncClient = 0x40, // enable NTP/TimeSync client features on Time Synchronization cluster
     };
 
@@ -87,13 +89,14 @@ public:
         mEnabledFeatures(features),
 #if CHIP_DEVICE_CONFIG_ENABLE_WIFI
         mWiFiRootNode(context, WifiFeature::Context{ .wifiDriver = SelectedWiFiDriver() }, MakePowerSourceContext(features),
-                      MakeTimeSyncContext(features, featureContext)),
+                      MakeTimeSyncContext(features, featureContext), MakeTlsContext(features)),
 #endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD
         mThreadRootNode(context, ThreadFeature::Context{ .threadDriver = mThreadDriver }, MakePowerSourceContext(features),
-                        MakeTimeSyncContext(features, featureContext)),
+                        MakeTimeSyncContext(features, featureContext), MakeTlsContext(features)),
 #endif // CHIP_DEVICE_CONFIG_ENABLE_THREAD
-        mRootNode(context, MakePowerSourceContext(features), MakeTimeSyncContext(features, featureContext))
+        mRootNode(context, MakePowerSourceContext(features), MakeTimeSyncContext(features, featureContext),
+                  MakeTlsContext(features))
     {
 #if CHIP_DEVICE_CONFIG_ENABLE_WIFI && CHIP_DEVICE_CONFIG_ENABLE_THREAD
         VerifyOrDie(!(mEnabledFeatures.Has(EnabledFeatures::kWiFi) && mEnabledFeatures.Has(EnabledFeatures::kThread)));
@@ -153,6 +156,13 @@ private:
         };
     }
 
+    static TlsFeature::Context MakeTlsContext(BitFlags<EnabledFeatures> features)
+    {
+        return TlsFeature::Context{
+            .enabled = features.Has(EnabledFeatures::kTls),
+        };
+    }
+
 #if CHIP_DEVICE_CONFIG_ENABLE_WIFI
     DeviceLayer::NetworkCommissioning::WiFiDriver & SelectedWiFiDriver()
     {
@@ -179,7 +189,7 @@ private:
     EmulatedWiFiDriver mEmulatedWiFiDriver;
 #endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI_STATION
 
-    RootNodeWith<WifiFeature, PowerSourceFeature, TimeSynchronizationFeature> mWiFiRootNode;
+    RootNodeWith<WifiFeature, PowerSourceFeature, TimeSynchronizationFeature, TlsFeature> mWiFiRootNode;
 #endif // CHIP_DEVICE_CONFIG_ENABLE_WIFI
 
 #if CHIP_DEVICE_CONFIG_ENABLE_THREAD
@@ -189,10 +199,10 @@ private:
     DeviceLayer::NetworkCommissioning::LinuxThreadDriver mThreadDriver;
 #endif // CHIP_SYSTEM_CONFIG_USE_OPENTHREAD_ENDPOINT
 
-    RootNodeWith<ThreadFeature, PowerSourceFeature, TimeSynchronizationFeature> mThreadRootNode;
+    RootNodeWith<ThreadFeature, PowerSourceFeature, TimeSynchronizationFeature, TlsFeature> mThreadRootNode;
 #endif // CHIP_DEVICE_CONFIG_ENABLE_THREAD
 
-    RootNodeWith<PowerSourceFeature, TimeSynchronizationFeature> mRootNode;
+    RootNodeWith<PowerSourceFeature, TimeSynchronizationFeature, TlsFeature> mRootNode;
 };
 
 } // namespace chip::app

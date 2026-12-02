@@ -62,6 +62,7 @@ CHIP_ERROR DeviceInstances::Startup(const std::vector<DeviceTypeParser::Entry> &
     const bool enablePowerSource    = mContext.enablePowerSource;
     const bool enableTimeSync       = mContext.enableTimeSync;
     const bool enableTimeSyncClient = mContext.enableTimeSync;
+    const bool enableTls            = mContext.enableTls;
 
     BitFlags<AppRootNode::EnabledFeatures> features;
 #if CHIP_DEVICE_CONFIG_ENABLE_WIFI
@@ -74,6 +75,7 @@ CHIP_ERROR DeviceInstances::Startup(const std::vector<DeviceTypeParser::Entry> &
     features.Set(AppRootNode::EnabledFeatures::kPowerSource, enablePowerSource);
     features.Set(AppRootNode::EnabledFeatures::kTimeSync, enableTimeSync);
     features.Set(AppRootNode::EnabledFeatures::kTimeSyncClient, enableTimeSyncClient);
+    features.Set(AppRootNode::EnabledFeatures::kTls, enableTls);
 
     CASESessionManager * caseSessionManager =
         mContext.caseSessionManager != nullptr ? mContext.caseSessionManager : Server::GetInstance().GetCASESessionManager();

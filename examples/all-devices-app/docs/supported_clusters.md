@@ -171,8 +171,8 @@ To update or validate this list manually, follow these steps:
 | 125       | Soil Measurement                                           | 1072 (0x0430) | Yes                | Yes                 |                                                      |
 | 126       | Soil Moisture Measurement                                  | 1032 (0x0408) | No                 | No                  |                                                      |
 | 127       | Switch                                                     | 59 (0x003B)   | Yes                | Yes                 |                                                      |
-| 128       | TLS Certificate Management                                 | 2049 (0x0801) | Yes                | No                  |                                                      |
-| 129       | TLS Client Management                                      | 2050 (0x0802) | Yes                | No                  |                                                      |
+| 128       | TLS Certificate Management                                 | 2049 (0x0801) | Yes                | Yes                 | root-node (optional)                                 |
+| 129       | TLS Client Management                                      | 2050 (0x0802) | Yes                | Yes                 | root-node (optional)                                 |
 | 130       | Target Navigator                                           | 1285 (0x0505) | No                 | No                  |                                                      |
 | 131       | Temperature Alarm                                          | 100 (0x0064)  | No                 | No                  |                                                      |
 | 132       | Temperature Control                                        | 86 (0x0056)   | Yes                | Yes                 |                                                      |
@@ -203,4 +203,4 @@ To update or validate this list manually, follow these steps:
 | 157       | Window Covering                                            | 258 (0x0102)  | Yes                | Yes                 | window-covering-\*                                   |
 | 158       | Zone Management                                            | 1360 (0x0550) | Yes                | No                  |                                                      |
 | 159       | Smoke Concentration Measurement                            | 1076 (0x0434) | Yes                | Yes                 | Instance of Concentration Measurement                |
-| **Total** | **159**                                                    |               | **110**            | **79**              |                                                      |
+| **Total** | **159**                                                    |               | **110**            | **81**              |                                                      |

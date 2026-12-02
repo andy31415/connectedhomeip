@@ -67,6 +67,7 @@ source_set("linux") {
     "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:power-source",
     "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:thread",
     "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:time-sync",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:tls",
     "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node:wifi",
     "${chip_root}/examples/all-devices-app/posix/emulated_network:emulated-wifi-driver",
   ]

@@ -126,6 +126,20 @@ source_set("time-sync") {
   ]
 }
 
+source_set("tls") {
+  sources = [
+    "features/TlsFeature.cpp",
+    "features/TlsFeature.h",
+  ]
+
+  public_deps = [
+    ":root-node",
+    "${chip_root}/src/app/clusters/tls-certificate-management-server",
+    "${chip_root}/src/app/clusters/tls-certificate-management-server:certificate-table",
+    "${chip_root}/src/app/clusters/tls-client-management-server",
+  ]
+}
+
 source_set("posix") {
   sources = [
     "NamedPipeTranslators.cpp",

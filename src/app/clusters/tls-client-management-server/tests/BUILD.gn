@@ -20,13 +20,17 @@ import("${chip_root}/build/chip/chip_test_suite.gni")
 chip_test_suite("tests") {
   output_name = "libTestTLSClientManagementCluster"
 
-  test_sources = [ "TestTLSClientManagementCluster.cpp" ]
+  test_sources = [
+    "TestDefaultTLSClientManagementDelegate.cpp",
+    "TestTLSClientManagementCluster.cpp",
+  ]
 
   cflags = [ "-Wconversion" ]
 
   public_deps = [
     "${chip_root}/src/app:attribute-persistence",
     "${chip_root}/src/app/clusters/tls-certificate-management-server",
+    "${chip_root}/src/app/clusters/tls-certificate-management-server:certificate-table",
     "${chip_root}/src/app/clusters/tls-client-management-server",
     "${chip_root}/src/app/data-model-provider/tests:encode-decode",
     "${chip_root}/src/app/server-cluster/testing:testing",

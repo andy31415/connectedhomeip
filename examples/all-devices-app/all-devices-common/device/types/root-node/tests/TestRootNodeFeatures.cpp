@@ -18,6 +18,7 @@
 #include <device/types/root-node/RootNodeWith.h>
 #include <device/types/root-node/features/PowerSourceFeature.h>
 #include <device/types/root-node/features/TimeSynchronizationFeature.h>
+#include <device/types/root-node/features/TlsFeature.h>
 #include <pw_unit_test/framework.h>
 
 #include <access/AccessControl.h>
@@ -44,6 +45,14 @@
 #include <clusters/TimeSynchronization/Attributes.h>
 #include <clusters/TimeSynchronization/ClusterId.h>
 #include <clusters/TimeSynchronization/Enums.h>
+#include <clusters/TlsCertificateManagement/AttributeIds.h>
+#include <clusters/TlsCertificateManagement/Attributes.h>
+#include <clusters/TlsCertificateManagement/ClusterId.h>
+#include <clusters/TlsCertificateManagement/Commands.h>
+#include <clusters/TlsClientManagement/AttributeIds.h>
+#include <clusters/TlsClientManagement/Attributes.h>
+#include <clusters/TlsClientManagement/ClusterId.h>
+#include <clusters/TlsClientManagement/Commands.h>
 #include <credentials/GroupDataProviderImpl.h>
 #include <credentials/examples/DeviceAttestationCredsExample.h>
 #include <data-model-providers/codedriven/CodeDrivenDataModelProvider.h>
@@ -279,30 +288,38 @@ protected:
     CASESessionManager mCASESessionManager;
 };
 
-using FeatureRootNode = RootNodeWith<PowerSourceFeature, TimeSynchronizationFeature>;
+using CameraRootNode = RootNodeWith<PowerSourceFeature, TimeSynchronizationFeature, TlsFeature>;
 
 TEST_F(TestRootNodeFeatures, RegistersAndReadsAllRootNodeFeatures)
 {
     StubTimeSyncDelegate timeSyncDelegate;
-    FeatureRootNode rootNode(MakeRootNodeContext(),
-                             PowerSourceFeature::Context{
-                                 .enabled          = true,
-                                 .description      = "AC Mains"_span,
-                                 .wiredCurrentType = PowerSource::WiredCurrentTypeEnum::kAc,
-                                 .order            = 1,
-                             },
-                             TimeSynchronizationFeature::Context{
-                                 .enabled                = true,
-                                 .caseSessionManager     = mCASESessionManager,
-                                 .interactionModelEngine = mTestContext.GetInteractionModelEngine(),
-                                 .delegate               = &timeSyncDelegate,
-                             });
+    CameraRootNode rootNode(MakeRootNodeContext(),
+                            PowerSourceFeature::Context{
+                                .enabled          = true,
+                                .description      = "AC Mains"_span,
+                                .wiredCurrentType = PowerSource::WiredCurrentTypeEnum::kAc,
+                                .order            = 1,
+                            },
+                            TimeSynchronizationFeature::Context{
+                                .enabled                = true,
+                                .caseSessionManager     = mCASESessionManager,
+                                .interactionModelEngine = mTestContext.GetInteractionModelEngine(),
+                                .delegate               = &timeSyncDelegate,
+                            },
+                            TlsFeature::Context{
+                                .enabled        = true,
+                                .maxRootCerts   = 5,
+                                .maxClientCerts = 5,
+                                .maxEndpoints   = 5,
+                            });
 
     ASSERT_SUCCESS(rootNode.Register(kRootEndpointId, mProvider));
     ASSERT_SUCCESS(mProvider.Startup(mTestContext.ImContext()));
 
     EXPECT_TRUE(HasServerCluster(kRootEndpointId, PowerSource::Id));
     EXPECT_TRUE(HasServerCluster(kRootEndpointId, TimeSynchronization::Id));
+    EXPECT_TRUE(HasServerCluster(kRootEndpointId, TlsCertificateManagement::Id));
+    EXPECT_TRUE(HasServerCluster(kRootEndpointId, TlsClientManagement::Id));
 
     EXPECT_TRUE(HasDeviceType(kRootEndpointId, Device::Type::kRootNode.deviceTypeId));
     EXPECT_TRUE(HasDeviceType(kRootEndpointId, Device::Type::kPowerSource.deviceTypeId));
@@ -360,6 +377,22 @@ TEST_F(TestRootNodeFeatures, RegistersAndReadsAllRootNodeFeatures)
     EXPECT_EQ(tsFeatureMap, expectedTsFeatures);
     EXPECT_EQ(rootNode.GetFeature<TimeSynchronizationFeature>().Cluster().GetDelegate(), &timeSyncDelegate);
 
+    // TlsCertificateManagement & TlsClientManagement attributes
+    uint8_t maxRootCerts = 0;
+    ASSERT_SUCCESS(reader.Read(kRootEndpointId, TlsCertificateManagement::Id,
+                               TlsCertificateManagement::Attributes::MaxRootCertificates::Id, maxRootCerts));
+    EXPECT_EQ(maxRootCerts, 5u);
+
+    uint8_t maxClientCerts = 0;
+    ASSERT_SUCCESS(reader.Read(kRootEndpointId, TlsCertificateManagement::Id,
+                               TlsCertificateManagement::Attributes::MaxClientCertificates::Id, maxClientCerts));
+    EXPECT_EQ(maxClientCerts, 5u);
+
+    uint8_t maxEndpoints = 0;
+    ASSERT_SUCCESS(
+        reader.Read(kRootEndpointId, TlsClientManagement::Id, TlsClientManagement::Attributes::MaxProvisioned::Id, maxEndpoints));
+    EXPECT_EQ(maxEndpoints, 5u);
+
     rootNode.Unregister(mProvider);
     EXPECT_EQ(rootNode.GetEndpointId(), kInvalidEndpointId);
     EXPECT_TRUE(GetEndpoints().empty());
@@ -368,26 +401,32 @@ TEST_F(TestRootNodeFeatures, RegistersAndReadsAllRootNodeFeatures)
 
 TEST_F(TestRootNodeFeatures, DisabledFeaturesAreNotRegistered)
 {
-    FeatureRootNode rootNode(MakeRootNodeContext(),
-                             PowerSourceFeature::Context{
-                                 .enabled          = false,
-                                 .description      = "Unused"_span,
-                                 .wiredCurrentType = PowerSource::WiredCurrentTypeEnum::kDc,
-                             },
-                             TimeSynchronizationFeature::Context{
-                                 .enabled                = false,
-                                 .caseSessionManager     = mCASESessionManager,
-                                 .interactionModelEngine = mTestContext.GetInteractionModelEngine(),
-                             });
+    CameraRootNode rootNode(MakeRootNodeContext(),
+                            PowerSourceFeature::Context{
+                                .enabled          = false,
+                                .description      = "Unused"_span,
+                                .wiredCurrentType = PowerSource::WiredCurrentTypeEnum::kDc,
+                            },
+                            TimeSynchronizationFeature::Context{
+                                .enabled                = false,
+                                .caseSessionManager     = mCASESessionManager,
+                                .interactionModelEngine = mTestContext.GetInteractionModelEngine(),
+                            },
+                            TlsFeature::Context{
+                                .enabled = false,
+                            });
 
     ASSERT_SUCCESS(rootNode.Register(kRootEndpointId, mProvider));
     ASSERT_SUCCESS(mProvider.Startup(mTestContext.ImContext()));
 
     EXPECT_FALSE(rootNode.GetFeature<PowerSourceFeature>().IsEnabled());
     EXPECT_FALSE(rootNode.GetFeature<TimeSynchronizationFeature>().IsEnabled());
+    EXPECT_FALSE(rootNode.GetFeature<TlsFeature>().IsEnabled());
 
     EXPECT_FALSE(HasServerCluster(kRootEndpointId, PowerSource::Id));
     EXPECT_FALSE(HasServerCluster(kRootEndpointId, TimeSynchronization::Id));
+    EXPECT_FALSE(HasServerCluster(kRootEndpointId, TlsCertificateManagement::Id));
+    EXPECT_FALSE(HasServerCluster(kRootEndpointId, TlsClientManagement::Id));
     EXPECT_TRUE(HasDeviceType(kRootEndpointId, Device::Type::kRootNode.deviceTypeId));
     EXPECT_FALSE(HasDeviceType(kRootEndpointId, Device::Type::kPowerSource.deviceTypeId));
     EXPECT_FALSE(HasClientCluster(kRootEndpointId, TimeSynchronization::Id));
@@ -424,6 +463,54 @@ TEST_F(TestRootNodeFeatures, TimeSynchronizationTzOnlyOmitsClientCluster)
     EXPECT_SUCCESS(mProvider.Shutdown());
 }
 
+TEST_F(TestRootNodeFeatures, TlsFeatureRejectsOutOfRangeBounds)
+{
+    const std::array<TlsFeature::Context, 4> invalidContexts = {
+        TlsFeature::Context{ .enabled = true, .maxRootCerts = 4, .maxClientCerts = 5, .maxEndpoints = 5 },
+        TlsFeature::Context{ .enabled        = true,
+                             .maxRootCerts   = static_cast<uint8_t>(Tls::kMaxRootCertificatesPerFabric + 1),
+                             .maxClientCerts = 5,
+                             .maxEndpoints   = 5 },
+        TlsFeature::Context{ .enabled        = true,
+                             .maxRootCerts   = 5,
+                             .maxClientCerts = static_cast<uint8_t>(Tls::kMaxClientCertificatesPerFabric + 1),
+                             .maxEndpoints   = 5 },
+        TlsFeature::Context{ .enabled        = true,
+                             .maxRootCerts   = 5,
+                             .maxClientCerts = 5,
+                             .maxEndpoints   = static_cast<uint8_t>(Tls::kMaxProvisionedTlsEndpoints + 1) },
+    };
+
+    for (const auto & ctx : invalidContexts)
+    {
+        CameraRootNode rootNode(MakeRootNodeContext(), PowerSourceFeature::Context{ .enabled = true },
+                                TimeSynchronizationFeature::Context{
+                                    .enabled                = true,
+                                    .caseSessionManager     = mCASESessionManager,
+                                    .interactionModelEngine = mTestContext.GetInteractionModelEngine(),
+                                },
+                                ctx);
+        EXPECT_EQ(rootNode.Register(kRootEndpointId, mProvider), CHIP_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(rootNode.GetEndpointId(), kInvalidEndpointId);
+        EXPECT_TRUE(GetEndpoints().empty());
+    }
+
+    // After failed multi-feature rollback, registering a fresh valid CameraRootNode on the same provider succeeds,
+    // and double-registration returns CHIP_ERROR_INCORRECT_STATE without tearing down the active root node.
+    CameraRootNode validRoot(MakeRootNodeContext(), PowerSourceFeature::Context{ .enabled = true },
+                             TimeSynchronizationFeature::Context{
+                                 .enabled                = true,
+                                 .caseSessionManager     = mCASESessionManager,
+                                 .interactionModelEngine = mTestContext.GetInteractionModelEngine(),
+                             },
+                             TlsFeature::Context{ .enabled = true });
+    ASSERT_SUCCESS(validRoot.Register(kRootEndpointId, mProvider));
+    EXPECT_EQ(validRoot.Register(kRootEndpointId, mProvider), CHIP_ERROR_INCORRECT_STATE);
+    EXPECT_EQ(validRoot.GetEndpointId(), kRootEndpointId);
+    EXPECT_EQ(GetEndpoints().size(), 1u);
+    validRoot.Unregister(mProvider);
+}
+
 TEST_F(TestRootNodeFeatures, TimeSynchronizationUsesDefaultDelegateWhenNull)
 {
     RootNodeWith<TimeSynchronizationFeature> rootNode(MakeRootNodeContext(),
@@ -438,6 +525,92 @@ TEST_F(TestRootNodeFeatures, TimeSynchronizationUsesDefaultDelegateWhenNull)
     ASSERT_SUCCESS(mProvider.Startup(mTestContext.ImContext()));
 
     EXPECT_NE(rootNode.GetFeature<TimeSynchronizationFeature>().Cluster().GetDelegate(), nullptr);
+
+    rootNode.Unregister(mProvider);
+    EXPECT_SUCCESS(mProvider.Shutdown());
+}
+
+TEST_F(TestRootNodeFeatures, TlsDelegatesManageCertificatesEndpointsAndDependencies)
+{
+    RootNodeWith<TlsFeature> rootNode(MakeRootNodeContext(),
+                                      TlsFeature::Context{
+                                          .enabled        = true,
+                                          .maxRootCerts   = 5,
+                                          .maxClientCerts = 5,
+                                          .maxEndpoints   = 5,
+                                      });
+
+    ASSERT_SUCCESS(rootNode.Register(kRootEndpointId, mProvider));
+    ASSERT_SUCCESS(mProvider.Startup(mTestContext.ImContext()));
+
+    auto & tlsFeature     = rootNode.GetFeature<TlsFeature>();
+    auto & certDelegate   = tlsFeature.CertificateDelegate();
+    auto & clientDelegate = tlsFeature.ClientDelegate();
+
+    const FabricIndex kFabric                 = GetAliceFabricIndex();
+    static constexpr uint8_t kRootCertBytes[] = { 0x30, 0x82, 0x01, 0x01, 0xAA, 0xBB };
+
+    TlsCertificateManagement::Commands::ProvisionRootCertificate::DecodableType rootReq;
+    rootReq.certificate = ByteSpan(kRootCertBytes);
+    rootReq.caid.SetNull();
+
+    Tls::TLSCAID caid = 0;
+    ASSERT_EQ(certDelegate.ProvisionRootCert(kRootEndpointId, kFabric, rootReq, caid),
+              Protocols::InteractionModel::Status::Success);
+
+    bool foundRoot = false;
+    ASSERT_SUCCESS(certDelegate.FindRootCert(kRootEndpointId, kFabric, caid, [&](auto & cert) -> CHIP_ERROR {
+        foundRoot = cert.certificate.HasValue() && cert.certificate.Value().data_equal(ByteSpan(kRootCertBytes));
+        return CHIP_NO_ERROR;
+    }));
+    EXPECT_TRUE(foundRoot);
+
+    bool lookedUpRoot = false;
+    ASSERT_SUCCESS(certDelegate.LookupRootCert(kRootEndpointId, kFabric, ByteSpan(kRootCertBytes), [&](auto & cert) -> CHIP_ERROR {
+        lookedUpRoot = (cert.caid == caid);
+        return CHIP_NO_ERROR;
+    }));
+    EXPECT_TRUE(lookedUpRoot);
+
+    TlsClientManagement::Commands::ProvisionEndpoint::DecodableType epReq;
+    epReq.hostname = ByteSpan(reinterpret_cast<const uint8_t *>("camera.example.com"), 18);
+    epReq.port     = 443;
+    epReq.caid     = caid;
+    epReq.ccdid.SetNull();
+    epReq.endpointID.SetNull();
+
+    uint16_t provisionedEndpointId = 0;
+    auto epStatus                  = clientDelegate.ProvisionEndpoint(kRootEndpointId, kFabric, epReq, provisionedEndpointId);
+    EXPECT_TRUE(epStatus.IsSuccess());
+
+    bool foundEndpoint = false;
+    ASSERT_SUCCESS(
+        clientDelegate.FindProvisionedEndpointByID(kRootEndpointId, kFabric, provisionedEndpointId, [&](auto & ep) -> CHIP_ERROR {
+            foundEndpoint = (ep.caid == caid && ep.port == 443);
+            return CHIP_NO_ERROR;
+        }));
+    EXPECT_TRUE(foundEndpoint);
+
+    // Dependency checker must reject removing a root cert referenced by a provisioned endpoint.
+    EXPECT_NE(clientDelegate.RootCertCanBeRemoved(kRootEndpointId, kFabric, caid), CHIP_NO_ERROR);
+
+    // Remove endpoint, then dependency check passes and root cert can be removed.
+    EXPECT_EQ(clientDelegate.RemoveProvisionedEndpointByID(kRootEndpointId, kFabric, provisionedEndpointId),
+              Protocols::InteractionModel::Status::Success);
+    EXPECT_SUCCESS(clientDelegate.RootCertCanBeRemoved(kRootEndpointId, kFabric, caid));
+    EXPECT_EQ(certDelegate.RemoveRootCert(kRootEndpointId, kFabric, caid), Protocols::InteractionModel::Status::Success);
+
+    // Re-provision endpoint and verify RemoveFabric clears it using injected DataModel::Provider.
+    epStatus = clientDelegate.ProvisionEndpoint(kRootEndpointId, kFabric, epReq, provisionedEndpointId);
+    EXPECT_TRUE(epStatus.IsSuccess());
+    clientDelegate.RemoveFabric(kFabric);
+
+    size_t remainingEndpoints = 0;
+    ASSERT_SUCCESS(clientDelegate.ForEachEndpoint(kRootEndpointId, kFabric, [&](auto &) -> CHIP_ERROR {
+        ++remainingEndpoints;
+        return CHIP_NO_ERROR;
+    }));
+    EXPECT_EQ(remainingEndpoints, 0u);
 
     rootNode.Unregister(mProvider);
     EXPECT_SUCCESS(mProvider.Shutdown());
