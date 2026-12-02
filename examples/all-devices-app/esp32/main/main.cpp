@@ -32,6 +32,12 @@
 #include <device/api/allocator/DynamicEndpointIdAllocator.h>
 #include <device/capabilities/identify/LoggingIdentifyDelegate.h>
 #include <device/types/root-node/WifiRootNode.h>
+#if CONFIG_ALL_DEVICES_ENABLE_CAMERA
+#include <device/types/root-node/RootNodeWith.h>
+#include <device/types/root-node/features/PowerSourceFeature.h>
+#include <device/types/root-node/features/TimeSynchronizationFeature.h>
+#include <device/types/root-node/features/TlsFeature.h>
+#endif
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_system.h>
@@ -271,35 +277,82 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         return nullptr;
     }
 
-    gRootNode = std::make_unique<WifiRootNode>(
-        RootNode::Context {
-            .commissioningWindowManager     = Server::GetInstance().GetCommissioningWindowManager(),   //
-                .configurationManager       = DeviceLayer::ConfigurationMgr(),                         //
-                .deviceControlServer        = DeviceLayer::DeviceControlServer::DeviceControlSvr(),    //
-                .fabricTable                = Server::GetInstance().GetFabricTable(),                  //
-                .accessControl              = Server::GetInstance().GetAccessControl(),                //
-                .persistentStorage          = Server::GetInstance().GetPersistentStorage(),            //
-                .failSafeContext            = Server::GetInstance().GetFailSafeContext(),              //
-                .deviceInstanceInfoProvider = *provider,                                               //
-                .platformManager            = DeviceLayer::PlatformMgr(),                              //
-                .groupDataProvider          = gGroupDataProvider,                                      //
-                .sessionManager             = Server::GetInstance().GetSecureSessionManager(),         //
-                .dnssdServer                = DnssdServer::Instance(),                                 //
-                .deviceLoadStatusProvider   = *InteractionModelEngine::GetInstance(),                  //
-                .diagnosticDataProvider     = DeviceLayer::GetDiagnosticDataProvider(),                //
-                .testEventTriggerDelegate   = testEventTriggerDelegate,                                //
-                .dacProvider                = *Credentials::GetDeviceAttestationCredentialsProvider(), //
-                .eventManagement            = EventManagement::GetInstance(),                          //
-                .timerDelegate              = gTimerDelegate,                                          //
-                .minGuaranteedSubscriptionsPerFabric =
-                    InteractionModelEngine::GetInstance()->GetMinGuaranteedSubscriptionsPerFabric(), //
+    RootNode::Context rootContext{
+        .commissioningWindowManager          = Server::GetInstance().GetCommissioningWindowManager(),                           //
+        .configurationManager                = DeviceLayer::ConfigurationMgr(),                                                 //
+        .deviceControlServer                 = DeviceLayer::DeviceControlServer::DeviceControlSvr(),                            //
+        .fabricTable                         = Server::GetInstance().GetFabricTable(),                                          //
+        .accessControl                       = Server::GetInstance().GetAccessControl(),                                        //
+        .persistentStorage                   = Server::GetInstance().GetPersistentStorage(),                                    //
+        .failSafeContext                     = Server::GetInstance().GetFailSafeContext(),                                      //
+        .deviceInstanceInfoProvider          = *provider,                                                                       //
+        .platformManager                     = DeviceLayer::PlatformMgr(),                                                      //
+        .groupDataProvider                   = gGroupDataProvider,                                                              //
+        .sessionManager                      = Server::GetInstance().GetSecureSessionManager(),                                 //
+        .dnssdServer                         = DnssdServer::Instance(),                                                         //
+        .deviceLoadStatusProvider            = *InteractionModelEngine::GetInstance(),                                          //
+        .diagnosticDataProvider              = DeviceLayer::GetDiagnosticDataProvider(),                                        //
+        .testEventTriggerDelegate            = testEventTriggerDelegate,                                                        //
+        .dacProvider                         = *Credentials::GetDeviceAttestationCredentialsProvider(),                         //
+        .eventManagement                     = EventManagement::GetInstance(),                                                  //
+        .timerDelegate                       = gTimerDelegate,                                                                  //
+        .minGuaranteedSubscriptionsPerFabric = InteractionModelEngine::GetInstance()->GetMinGuaranteedSubscriptionsPerFabric(), //
 #if CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
-                .termsAndConditionsProvider = TermsAndConditionsManager::GetInstance(),
+        .termsAndConditionsProvider = TermsAndConditionsManager::GetInstance(),
 #endif // CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
-        },
+    };
+
+    auto & deviceFactory          = AppDeviceFactory::GetInstance();
+    auto resolveDefaultDeviceType = [&deviceFactory]() -> std::string {
+        for (const auto & dev : deviceFactory.SupportedDeviceTypes())
+        {
+            if (dev != "aggregator" && dev != "bridged-node")
+            {
+                return dev;
+            }
+        }
+        return deviceFactory.GetDefaultDevice();
+    };
+
+    const bool aggregatorAvailable = deviceFactory.IsValidDevice("aggregator") && deviceFactory.IsValidDevice("bridged-node");
+    if ((gDeviceType == "*" || gDeviceType == "aggregator") && !aggregatorAvailable)
+    {
+        SetActiveDeviceType(resolveDefaultDeviceType());
+    }
+    else if (gDeviceType != "*" && gDeviceType != "aggregator" &&
+             (gDeviceType.empty() || !deviceFactory.IsValidDevice(gDeviceType)))
+    {
+        SetActiveDeviceType(resolveDefaultDeviceType());
+    }
+
+#if CONFIG_ALL_DEVICES_ENABLE_CAMERA
+    const bool enableCameraRootFeatures = (gDeviceType == "camera" || gDeviceType == "*" || gDeviceType == "aggregator");
+    using CameraRootNode                = RootNodeWith<WifiFeature, PowerSourceFeature, TimeSynchronizationFeature, TlsFeature>;
+    gRootNode                           = std::make_unique<CameraRootNode>(
+        rootContext,
         WifiFeature::Context{
             .wifiDriver = sWiFiDriver,
+        },
+        PowerSourceFeature::Context{
+            .enabled          = enableCameraRootFeatures,
+            .description      = "USB-C Power"_span,
+            .wiredCurrentType = Clusters::PowerSource::WiredCurrentTypeEnum::kDc,
+            .order            = 0,
+        },
+        TimeSynchronizationFeature::Context{
+            .enabled                = enableCameraRootFeatures,
+            .caseSessionManager     = *Server::GetInstance().GetCASESessionManager(),
+            .interactionModelEngine = *InteractionModelEngine::GetInstance(),
+        },
+        TlsFeature::Context{
+            .enabled = enableCameraRootFeatures,
         });
+#else
+    gRootNode = std::make_unique<WifiRootNode>(rootContext,
+                                               WifiFeature::Context{
+                                                   .wifiDriver = sWiFiDriver,
+                                               });
+#endif
 
     ConsecutiveEndpointIdAllocator rootAllocator(kRootEndpointId);
     err = gRootNode->Register(rootAllocator, dataModelProvider);
@@ -309,7 +362,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         return nullptr;
     }
 
-    AppDeviceFactory::GetInstance().Init(AppDeviceFactory::Context{
+    deviceFactory.Init(AppDeviceFactory::Context{
         .groupDataProvider        = gGroupDataProvider,
         .fabricTable              = Server::GetInstance().GetFabricTable(),
         .timerDelegate            = gTimerDelegate,
@@ -324,9 +377,9 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         .testEventTriggerDelegate = *testEventTriggerDelegate,
         .identifyDelegate         = gIdentifyDelegate,
         .deviceInfoProvider       = gExampleDeviceInfoProvider,
+        .caseSessionManager       = Server::GetInstance().GetCASESessionManager(),
     });
 
-    auto & deviceFactory = AppDeviceFactory::GetInstance();
     gConstructedDevices.clear();
 
     DynamicEndpointIdAllocator endpointIdAllocator;
@@ -334,7 +387,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
 
     if (gDeviceType == "*" || gDeviceType == "aggregator")
     {
-        if (deviceFactory.IsValidDevice("aggregator") && deviceFactory.IsValidDevice("bridged-node"))
+        if (aggregatorAvailable)
         {
             auto aggregator = deviceFactory.Create("aggregator");
             if (aggregator.device == nullptr)
@@ -423,19 +476,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
         }
         else
         {
-            std::string defaultDevName;
-            for (const auto & dev : deviceFactory.SupportedDeviceTypes())
-            {
-                if (dev != "aggregator" && dev != "bridged-node")
-                {
-                    defaultDevName = dev;
-                    break;
-                }
-            }
-            if (defaultDevName.empty())
-            {
-                defaultDevName = deviceFactory.GetDefaultDevice();
-            }
+            std::string defaultDevName = resolveDefaultDeviceType();
             SetActiveDeviceType(defaultDevName);
             auto defaultDevice = deviceFactory.Create(defaultDevName);
             if (defaultDevice.device == nullptr)
@@ -459,20 +500,7 @@ chip::app::DataModel::Provider * PopulateCodeDrivenDataModelProvider(PersistentS
     {
         if (gDeviceType.empty() || !deviceFactory.IsValidDevice(gDeviceType))
         {
-            std::string fallback;
-            for (const auto & dev : deviceFactory.SupportedDeviceTypes())
-            {
-                if (dev != "aggregator" && dev != "bridged-node")
-                {
-                    fallback = dev;
-                    break;
-                }
-            }
-            if (fallback.empty())
-            {
-                fallback = deviceFactory.GetDefaultDevice();
-            }
-            SetActiveDeviceType(std::move(fallback));
+            SetActiveDeviceType(resolveDefaultDeviceType());
         }
         auto device = deviceFactory.Create(gDeviceType);
         if (device.device == nullptr)
