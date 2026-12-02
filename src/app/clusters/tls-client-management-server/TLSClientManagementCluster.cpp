@@ -77,20 +77,42 @@ CHIP_ERROR TLSClientManagementCluster::Startup(ServerClusterContext & context)
     ChipLogProgress(DataManagement, "TLSClientManagementCluster: initializing");
     ReturnErrorOnFailure(DefaultServerCluster::Startup(context));
 
-    ReturnErrorOnFailure(mCertificateTable.Init(context.storage));
-    ReturnErrorOnFailure(mDelegate.Init(context.storage));
+    CHIP_ERROR err = mCertificateTable.Init(context.storage);
+    if (err != CHIP_NO_ERROR)
+    {
+        DefaultServerCluster::Shutdown(ClusterShutdownType::kClusterShutdown);
+        return err;
+    }
 
-    return mContext.fabricTable.AddFabricDelegate(this);
+    err = mDelegate.Init(context.storage);
+    if (err != CHIP_NO_ERROR)
+    {
+        mCertificateTable.Finish();
+        DefaultServerCluster::Shutdown(ClusterShutdownType::kClusterShutdown);
+        return err;
+    }
+
+    err = mContext.fabricTable.AddFabricDelegate(this);
+    if (err != CHIP_NO_ERROR)
+    {
+        mDelegate.Finish();
+        mCertificateTable.Finish();
+        DefaultServerCluster::Shutdown(ClusterShutdownType::kClusterShutdown);
+        return err;
+    }
+
+    return CHIP_NO_ERROR;
 }
 
-void TLSClientManagementCluster::Shutdown(ClusterShutdownType)
+void TLSClientManagementCluster::Shutdown(ClusterShutdownType shutdownType)
 {
     ChipLogProgress(DataManagement, "TLSClientManagementCluster: shutdown");
 
+    mDelegate.Finish();
     mCertificateTable.Finish();
     mContext.fabricTable.RemoveFabricDelegate(this);
 
-    DefaultServerCluster::Shutdown(ClusterShutdownType::kClusterShutdown);
+    DefaultServerCluster::Shutdown(shutdownType);
 }
 
 DataModel::ActionReturnStatus TLSClientManagementCluster::ReadAttribute(const DataModel::ReadAttributeRequest & request,
@@ -215,6 +237,16 @@ TLSClientManagementCluster::HandleProvisionEndpoint(CommandHandler & commandHand
         return Status::ConstraintError;
     }
 
+    if (!req.endpointID.IsNull() && req.endpointID.Value() > kMaxTlsEndpointId)
+    {
+        return Status::ConstraintError;
+    }
+
+    if (!req.ccdid.IsNull() && req.ccdid.Value() > kMaxClientCertId)
+    {
+        return Status::ConstraintError;
+    }
+
     auto fabric = commandHandler.GetAccessingFabricIndex();
     if (mCertificateTable.HasRootCertificateEntry(fabric, req.caid) != CHIP_NO_ERROR)
     {
@@ -297,5 +329,5 @@ TLSClientManagementCluster::HandleRemoveEndpoint(CommandHandler & commandHandler
 
 void TLSClientManagementCluster::OnFabricRemoved(const FabricTable & fabricTable, FabricIndex fabricIndex)
 {
-    TEMPORARY_RETURN_IGNORED mDelegate.RemoveFabric(fabricIndex);
+    mDelegate.RemoveFabric(fabricIndex);
 }

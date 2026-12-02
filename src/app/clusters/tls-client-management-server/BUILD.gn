@@ -22,8 +22,27 @@ source_set("tls-client-management-server") {
   public_deps = [
     "${chip_root}/src/app/",
     "${chip_root}/src/app/server-cluster",
+    "${chip_root}/src/app/storage:fabric-table",
     "${chip_root}/src/credentials",
     "${chip_root}/src/lib/core:types",
+    "${chip_root}/src/lib/support",
+    "${chip_root}/zzz_generated/app-common/clusters/TlsClientManagement",
+  ]
+
+  deps = [ "${chip_root}/src/app/clusters/tls-certificate-management-server:certificate-table" ]
+}
+
+source_set("default-delegate") {
+  sources = [
+    "DefaultTLSClientManagementDelegate.cpp",
+    "DefaultTLSClientManagementDelegate.h",
+  ]
+
+  public_deps = [
+    ":tls-client-management-server",
+    "${chip_root}/src/app/storage:fabric-table",
+    "${chip_root}/src/lib/core:types",
+    "${chip_root}/src/lib/support",
     "${chip_root}/zzz_generated/app-common/clusters/TlsClientManagement",
   ]
 
