@@ -87,6 +87,7 @@ void TLSClientManagementCluster::Shutdown(ClusterShutdownType)
 {
     ChipLogProgress(DataManagement, "TLSClientManagementCluster: shutdown");
 
+    mDelegate.Finish();
     mCertificateTable.Finish();
     mContext.fabricTable.RemoveFabricDelegate(this);
 
@@ -209,6 +210,16 @@ TLSClientManagementCluster::HandleProvisionEndpoint(CommandHandler & commandHand
     }
 
     if (req.caid > kMaxRootCertId)
+    {
+        return Status::ConstraintError;
+    }
+
+    if (!req.endpointID.IsNull() && req.endpointID.Value() > kMaxTlsEndpointId)
+    {
+        return Status::ConstraintError;
+    }
+
+    if (!req.ccdid.IsNull() && req.ccdid.Value() > kMaxClientCertId)
     {
         return Status::ConstraintError;
     }
