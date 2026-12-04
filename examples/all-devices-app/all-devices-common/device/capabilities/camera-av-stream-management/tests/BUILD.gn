@@ -19,13 +19,17 @@ import("${chip_root}/build/chip/chip_test_suite.gni")
 chip_test_suite("tests") {
   output_name = "TestCameraMediaApi"
 
-  test_sources = [ "TestCameraMediaApi.cpp" ]
+  test_sources = [
+    "TestCameraMediaApi.cpp",
+    "TestSimulatedAvMediaController.cpp",
+  ]
 
   cflags = [ "-Wconversion" ]
 
   public_deps = [
     "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:logging",
     "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:media-frame-source",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:simulated-av",
     "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:snapshot-capability-config",
     "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:test-pattern-jpeg",
     "${chip_root}/src/lib/core:string-builder-adapters",
