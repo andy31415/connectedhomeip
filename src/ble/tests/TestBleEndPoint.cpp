@@ -17,6 +17,7 @@
 
 #include <ble/BleApplicationDelegate.h>
 #include <ble/BleConfig.h>
+#include <ble/BleError.h>
 #include <ble/BleLayer.h>
 #include <ble/BleLayerDelegate.h>
 #include <ble/BlePlatformDelegate.h>
@@ -175,7 +176,6 @@ protected:
         mLastEndPoint   = endPoint;
         mLastConnectErr = err;
         mConnectCompleteCalls++;
-        EXPECT_EQ(err, CHIP_NO_ERROR);
     }
     void OnEndPointMessageReceived(BLEEndPoint * endPoint, System::PacketBufferHandle && msg) override { mReceivedMessageCount++; }
     void OnEndPointConnectionClosed(BLEEndPoint * endPoint, CHIP_ERROR err) override
@@ -204,6 +204,7 @@ protected:
     }
     CHIP_ERROR UnsubscribeCharacteristic(BLE_CONNECTION_OBJECT, const ChipBleUUID *, const ChipBleUUID *) override
     {
+        mUnsubscribeCalls++;
         return CHIP_NO_ERROR;
     }
     CHIP_ERROR CloseConnection(BLE_CONNECTION_OBJECT) override { return CHIP_NO_ERROR; }
@@ -234,6 +235,7 @@ protected:
         mReceivedMessageCount        = 0;
         mWriteCount                  = 0;
         mSubscribeCalls              = 0;
+        mUnsubscribeCalls            = 0;
         mSkipManualWriteConfirmation = false;
         mSkipManualSubscribeComplete = false;
         mLastEndPoint                = nullptr;
@@ -255,6 +257,7 @@ protected:
     int mReceivedMessageCount             = 0;
     int mWriteCount                       = 0;
     int mSubscribeCalls                   = 0;
+    int mUnsubscribeCalls                 = 0;
     bool mSkipManualWriteConfirmation     = false;
     bool mSkipManualSubscribeComplete     = false;
 
@@ -289,6 +292,7 @@ TEST_F(TestBleEndPoint, HandleConnectCompleteTriggersCallback)
     ASSERT_NE(ep, nullptr);
     ASSERT_EQ(CompleteCentralHandshake(ep), CHIP_NO_ERROR);
     EXPECT_EQ(mConnectCompleteCalls, 1);
+    EXPECT_EQ(mLastConnectErr, CHIP_NO_ERROR);
     EXPECT_EQ(mConnectionClosedCalls, 0);
     EXPECT_EQ(ep->Send(System::PacketBufferHandle::New(0)), CHIP_NO_ERROR);
     ep->Abort();
@@ -300,6 +304,7 @@ TEST_F(TestBleEndPoint, CloseFiresConnectionClosedCallback)
     BLEEndPoint * ep = CreateCentralEndPoint();
     ASSERT_NE(ep, nullptr);
     ASSERT_EQ(CompleteCentralHandshake(ep), CHIP_NO_ERROR);
+    EXPECT_EQ(mLastConnectErr, CHIP_NO_ERROR);
     ep->Close();
     EXPECT_EQ(mConnectionClosedCalls, 1);
 }
@@ -317,9 +322,9 @@ TEST_F(TestBleEndPoint, StartConnectWithReEntrantWriteConfirmation)
     };
 
     ASSERT_SUCCESS(CompleteCentralHandshake(ep));
-    mOnSendWriteRequest = nullptr;
     EXPECT_EQ(mSubscribeCalls, 1);
     EXPECT_EQ(mConnectCompleteCalls, 1);
+    EXPECT_EQ(mLastConnectErr, CHIP_NO_ERROR);
     EXPECT_EQ(ep->mState, BLEEndPoint::kState_Connected);
 
     int writesBeforeSend = mWriteCount;
@@ -341,6 +346,7 @@ TEST_F(TestBleEndPoint, HandshakeWithReEntrantSubscribeCompleteDoesNotStallSendi
 
     ASSERT_SUCCESS(CompleteCentralHandshake(ep));
     EXPECT_EQ(mConnectCompleteCalls, 1);
+    EXPECT_EQ(mLastConnectErr, CHIP_NO_ERROR);
 
     int writesBeforeSend               = mWriteCount;
     System::PacketBufferHandle payload = System::PacketBufferHandle::New(8);
@@ -349,6 +355,25 @@ TEST_F(TestBleEndPoint, HandshakeWithReEntrantSubscribeCompleteDoesNotStallSendi
     ASSERT_SUCCESS(ep->Send(std::move(payload)));
     EXPECT_EQ(mWriteCount, writesBeforeSend + 1);
     ep->Abort();
+}
+
+TEST_F(TestBleEndPoint, SubscribeFailureDoesNotTriggerUnsubscribe)
+{
+    BLEEndPoint * ep = CreateCentralEndPoint();
+    ASSERT_NE(ep, nullptr);
+
+    mOnSubscribeCharacteristic = [](BLE_CONNECTION_OBJECT, const ChipBleUUID *, const ChipBleUUID *) {
+        return BLE_ERROR_GATT_SUBSCRIBE_FAILED;
+    };
+
+    ASSERT_SUCCESS(ep->StartConnect());
+    EXPECT_TRUE(mBleLayer.HandleWriteConfirmation(mPendingConnObj, &CHIP_BLE_SVC_ID, &CHIP_BLE_CHAR_1_UUID));
+    EXPECT_EQ(mSubscribeCalls, 1);
+    EXPECT_EQ(mUnsubscribeCalls, 0);
+    EXPECT_FALSE(ep->IsUnsubscribePending());
+    EXPECT_EQ(mConnectCompleteCalls, 1);
+    EXPECT_EQ(mLastConnectErr, BLE_ERROR_GATT_SUBSCRIBE_FAILED);
+    EXPECT_EQ(ep->mState, BLEEndPoint::kState_Closed);
 }
 
 TEST_F(TestBleEndPoint, SendMultiFragmentWithReEntrantWriteConfirmation)
@@ -364,12 +389,57 @@ TEST_F(TestBleEndPoint, SendMultiFragmentWithReEntrantWriteConfirmation)
         return CHIP_NO_ERROR;
     };
 
-    // 250 bytes spans 3 fragments at kBleTestFragmentSize (100).
+    // 150 bytes spans 2 fragments at kBleTestFragmentSize (100), fitting within BLE_MAX_RECEIVE_WINDOW_SIZE >= 3.
+    System::PacketBufferHandle payload = System::PacketBufferHandle::New(150);
+    ASSERT_FALSE(payload.IsNull());
+    payload->SetDataLength(150);
+
+    ASSERT_SUCCESS(ep->Send(std::move(payload)));
+    EXPECT_EQ(ep->mState, BLEEndPoint::kState_Connected);
+    EXPECT_EQ(mConnectionClosedCalls, 0);
+    EXPECT_EQ(mWriteCount, writesBeforeSend + 2);
+    ep->Abort();
+}
+
+TEST_F(TestBleEndPoint, ContinueMessageSendWithReEntrantWriteConfirmationAndAck)
+{
+    BLEEndPoint * ep = CreateCentralEndPoint();
+    ASSERT_NE(ep, nullptr);
+    ASSERT_SUCCESS(CompleteCentralHandshake(ep));
+
+    int writesBeforeSend = mWriteCount;
+
+    // 250 bytes spans 3 fragments (seq 0, 1, 2) at kBleTestFragmentSize (100). Send seq 0 without confirming it yet.
     System::PacketBufferHandle payload = System::PacketBufferHandle::New(250);
     ASSERT_FALSE(payload.IsNull());
     payload->SetDataLength(250);
-
     ASSERT_SUCCESS(ep->Send(std::move(payload)));
+    ASSERT_EQ(mWriteCount, writesBeforeSend + 1);
+
+    // Peer acks seq 0 before its GATT confirmation arrives: stops AckReceivedTimer, reopens remote window, starts SendAckTimer.
+    System::PacketBufferHandle ack0 = MakeStandAloneAckBtpPacket(0, 1);
+    ASSERT_FALSE(ack0.IsNull());
+    ASSERT_TRUE(mBleLayer.HandleIndicationReceived(mPendingConnObj, &CHIP_BLE_SVC_ID, &CHIP_BLE_CHAR_2_UUID, std::move(ack0)));
+
+    bool injectAck1     = true;
+    mOnSendWriteRequest = [this, &injectAck1](BLE_CONNECTION_OBJECT connObj, const ChipBleUUID * svcId, const ChipBleUUID * charId,
+                                              System::PacketBufferHandle buf) {
+        SequenceNumber_t txSeq = 0;
+        EXPECT_TRUE(ExtractTxSequenceNumber(buf, txSeq));
+        EXPECT_TRUE(mBleLayer.HandleWriteConfirmation(connObj, svcId, charId));
+        if (injectAck1 && txSeq == 2)
+        {
+            injectAck1 = false;
+            // Ack seq 1 while both ContinueMessageSend frames (seq 1 and seq 2) are still inside SendWriteRequest.
+            System::PacketBufferHandle ack1 = MakeStandAloneAckBtpPacket(1, 2);
+            EXPECT_FALSE(ack1.IsNull());
+            EXPECT_TRUE(mBleLayer.HandleIndicationReceived(connObj, &CHIP_BLE_SVC_ID, &CHIP_BLE_CHAR_2_UUID, std::move(ack1)));
+        }
+        return CHIP_NO_ERROR;
+    };
+
+    // Confirming seq 0 drives both seq 1 (with piggybacked ack) and seq 2 through ContinueMessageSend.
+    ASSERT_TRUE(mBleLayer.HandleWriteConfirmation(mPendingConnObj, &CHIP_BLE_SVC_ID, &CHIP_BLE_CHAR_1_UUID));
     EXPECT_EQ(ep->mState, BLEEndPoint::kState_Connected);
     EXPECT_EQ(mConnectionClosedCalls, 0);
     EXPECT_EQ(mWriteCount, writesBeforeSend + 3);
@@ -380,7 +450,29 @@ TEST_F(TestBleEndPoint, SendWithReEntrantPeerAckKeepsWindowAndAckTimerConsistent
 {
     BLEEndPoint * ep = CreateCentralEndPoint();
     ASSERT_NE(ep, nullptr);
-    ASSERT_SUCCESS(CompleteCentralHandshake(ep));
+
+    // Complete capabilities exchange while SubscribeCharacteristic is still in flight so two queued messages both
+    // send through SendNextMessage with AckReceivedTimer initially stopped.
+    ASSERT_SUCCESS(ep->StartConnect());
+    ASSERT_TRUE(mBleLayer.HandleWriteConfirmation(mPendingConnObj, &CHIP_BLE_SVC_ID, &CHIP_BLE_CHAR_1_UUID));
+
+    BleTransportCapabilitiesResponseMessage resp;
+    resp.mSelectedProtocolVersion = CHIP_BLE_TRANSPORT_PROTOCOL_MIN_SUPPORTED_VERSION;
+    resp.mFragmentSize            = kBleTestFragmentSize;
+    resp.mWindowSize              = BLE_MAX_RECEIVE_WINDOW_SIZE;
+
+    System::PacketBufferHandle respBuf = System::PacketBufferHandle::New(kBleTestScratchBufLen);
+    ASSERT_FALSE(respBuf.IsNull());
+    ASSERT_SUCCESS(resp.Encode(respBuf));
+    ASSERT_SUCCESS(ep->Receive(std::move(respBuf)));
+
+    for (int i = 0; i < 2; i++)
+    {
+        System::PacketBufferHandle msg = System::PacketBufferHandle::New(4);
+        ASSERT_FALSE(msg.IsNull());
+        msg->SetDataLength(4);
+        ASSERT_SUCCESS(ep->Send(std::move(msg)));
+    }
 
     SequenceNumber_t nextPeerSeq = 1;
     int writesBeforeSend         = mWriteCount;
@@ -390,10 +482,10 @@ TEST_F(TestBleEndPoint, SendWithReEntrantPeerAckKeepsWindowAndAckTimerConsistent
         SequenceNumber_t txSeq = 0;
         EXPECT_TRUE(ExtractTxSequenceNumber(buf, txSeq));
         EXPECT_TRUE(mBleLayer.HandleWriteConfirmation(connObj, svcId, charId));
-        if (injectPartialAck && txSeq == 0)
+        if (injectPartialAck && txSeq == 1)
         {
             injectPartialAck = false;
-            // Ack seq 0 while seq 1 is still in flight to exercise RestartAckReceivedTimer and window adjustment.
+            // Ack seq 0 while both SendNextMessage frames (seq 0 and seq 1) are still inside SendWriteRequest.
             System::PacketBufferHandle ack = MakeStandAloneAckBtpPacket(0, nextPeerSeq++);
             EXPECT_FALSE(ack.IsNull());
             EXPECT_TRUE(mBleLayer.HandleIndicationReceived(connObj, &CHIP_BLE_SVC_ID, &CHIP_BLE_CHAR_2_UUID, std::move(ack)));
@@ -401,11 +493,7 @@ TEST_F(TestBleEndPoint, SendWithReEntrantPeerAckKeepsWindowAndAckTimerConsistent
         return CHIP_NO_ERROR;
     };
 
-    // 150 bytes spans 2 fragments (seq 0 and seq 1) at kBleTestFragmentSize (100).
-    System::PacketBufferHandle payload = System::PacketBufferHandle::New(150);
-    ASSERT_FALSE(payload.IsNull());
-    payload->SetDataLength(150);
-    ASSERT_SUCCESS(ep->Send(std::move(payload)));
+    ASSERT_TRUE(mBleLayer.HandleSubscribeComplete(mPendingConnObj, &CHIP_BLE_SVC_ID, &CHIP_BLE_CHAR_2_UUID));
     EXPECT_EQ(ep->mState, BLEEndPoint::kState_Connected);
     EXPECT_EQ(mConnectionClosedCalls, 0);
     EXPECT_EQ(mWriteCount, writesBeforeSend + 2);
