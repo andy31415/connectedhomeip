@@ -14,10 +14,12 @@
 
 import("//build_overrides/build.gni")
 import("//build_overrides/chip.gni")
+import("${build_root}/config/linux/pkg_config.gni")
 import(
     "${chip_root}/examples/all-devices-app/all-devices-common/device-factory/enabled_devices.gni")
 import("camera.gni")
 
+_has_gstreamer = linux_camera_has_gstreamer
 _has_libdatachannel = linux_camera_has_libdatachannel
 
 _enable_linux_camera =
@@ -26,6 +28,12 @@ _enable_linux_camera =
 _enable_linux_snapshot_camera =
     all_devices_enabled_devices == [] ||
     filter_include(all_devices_enabled_devices, [ "snapshot-camera" ]) != []
+
+if (_has_gstreamer) {
+  pkg_config("gstreamer") {
+    packages = linux_camera_gstreamer_packages
+  }
+}
 
 config("camera_config") {
   include_dirs = [ "." ]
@@ -50,8 +58,13 @@ source_set("options-full") {
     "LinuxCameraOptionsCore.cpp",
     "LinuxCameraOptionsCore.h",
     "LinuxCameraOptions_Full.cpp",
-    "LinuxCameraSourcePolicy_Simulated.cpp",
   ]
+
+  if (_has_gstreamer) {
+    sources += [ "LinuxCameraSourcePolicy_GStreamer.cpp" ]
+  } else {
+    sources += [ "LinuxCameraSourcePolicy_Simulated.cpp" ]
+  }
 
   public_deps = [
     ":options-header",
@@ -72,10 +85,32 @@ source_set("options") {
       "LinuxCameraOptionsCore.cpp",
       "LinuxCameraOptionsCore.h",
       "LinuxCameraOptions_SnapshotOnly.cpp",
-      "LinuxCameraSourcePolicy_Simulated.cpp",
     ]
+    if (_has_gstreamer) {
+      sources += [ "LinuxCameraSourcePolicy_GStreamer.cpp" ]
+    } else {
+      sources += [ "LinuxCameraSourcePolicy_Simulated.cpp" ]
+    }
   } else {
     sources = [ "LinuxCameraOptions_Disabled.cpp" ]
+  }
+}
+
+if (_has_gstreamer) {
+  source_set("gstreamer-av") {
+    sources = [
+      "GStreamerMediaController.cpp",
+      "GStreamerMediaController.h",
+    ]
+
+    public_deps = [
+      "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:media-frame-source",
+    ]
+
+    deps = [ "${chip_root}/src/lib/support" ]
+
+    configs += [ ":gstreamer" ]
+    public_configs = [ ":camera_config" ]
   }
 }
 
@@ -109,10 +144,7 @@ if (_has_libdatachannel) {
 }
 
 source_set("media-controller") {
-  sources = [
-    "LinuxCameraMediaController.h",
-    "LinuxCameraMediaController_Simulated.cpp",
-  ]
+  sources = [ "LinuxCameraMediaController.h" ]
 
   public_deps = [
     ":options-header",
@@ -122,6 +154,13 @@ source_set("media-controller") {
   deps = [
     "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:simulated-av",
   ]
+
+  if (_has_gstreamer) {
+    sources += [ "LinuxCameraMediaController_GStreamer.cpp" ]
+    deps += [ ":gstreamer-av" ]
+  } else {
+    sources += [ "LinuxCameraMediaController_Simulated.cpp" ]
+  }
 
   public_configs = [ ":camera_config" ]
 }

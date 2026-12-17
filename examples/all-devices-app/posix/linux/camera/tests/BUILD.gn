@@ -20,6 +20,7 @@ import("${chip_root}/build/chip/chip_test_suite.gni")
 import("${chip_root}/build/chip/tests.gni")
 import("../camera.gni")
 
+_has_gstreamer = linux_camera_has_gstreamer
 _has_libdatachannel = linux_camera_has_libdatachannel
 
 if (chip_build_tests) {
@@ -46,6 +47,13 @@ if (chip_build_tests) {
       "${chip_root}/src/lib/support:timer-delegate-mock",
       "${chip_root}/src/platform",
     ]
+
+    if (_has_gstreamer) {
+      test_sources += [ "TestGStreamerMediaController.cpp" ]
+      public_deps += [
+        "${chip_root}/examples/all-devices-app/posix/linux/camera:gstreamer-av",
+      ]
+    }
   }
 
   if (_has_libdatachannel) {
@@ -93,6 +101,13 @@ if (chip_build_tests) {
         "${chip_root}/src/lib/support:testing",
         "${chip_root}/src/platform",
       ]
+
+      if (_has_gstreamer) {
+        test_sources += [ "TestGStreamerWebRtcLoopback.cpp" ]
+        public_deps += [
+          "${chip_root}/examples/all-devices-app/posix/linux/camera:gstreamer-av",
+        ]
+      }
     }
   }
 

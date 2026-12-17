@@ -15,8 +15,36 @@
 import("//build_overrides/build.gni")
 import("//build_overrides/chip.gni")
 import("${build_root}/config/compiler/compiler.gni")
+import("${build_root}/config/linux/pkg_config.gni")
 import("${build_root}/config/sysroot.gni")
 import("${chip_root}/src/crypto/crypto.gni")
+
+linux_camera_gstreamer_packages = [
+  "gstreamer-1.0",
+  "gstreamer-app-1.0",
+  "gstreamer-video-1.0",
+  "gobject-2.0",
+]
+
+# Auto-detect GStreamer dev libraries via pkg-config so no extra GN flag is needed.
+# Skip probing under MSAN/TSAN (uninstrumented host GStreamer/plugin libraries trigger
+# sanitizer errors), when sysroot is set (pkg-config.py runs GetPkgConfigPrefixToStrip
+# before checking -o), or when cross-compiling without an explicit pkg_config wrapper.
+if (current_os == "linux" && !is_msan && !is_tsan &&
+    ((current_cpu == host_cpu && sysroot == "") ||
+     (pkg_config != "" && sysroot == ""))) {
+  _gst_probe_args = []
+  if (host_toolchain == current_toolchain) {
+    _gst_probe_args = host_pkg_config_args
+  } else {
+    _gst_probe_args = pkg_config_args
+  }
+  _gst_probe_args += [ "-o" ] + linux_camera_gstreamer_packages
+  _gst_probe_result = exec_script(pkg_config_script, _gst_probe_args, "value")
+  linux_camera_has_gstreamer = _gst_probe_result[0]
+} else {
+  linux_camera_has_gstreamer = false
+}
 
 # Auto-enable vendored libdatachannel on native Linux OpenSSL builds without incompatible
 # sanitizers. libdatachannel links system OpenSSL (conflicts with BoringSSL/mbedTLS/PSA),
