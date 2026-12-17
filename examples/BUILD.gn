@@ -41,6 +41,7 @@ if (chip_build_tests) {
       "${chip_root}/examples/all-devices-app/posix/named_pipe/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/binding-handler/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/api/allocator/tests",
+      "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/air-quality-sensor/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/basic-video-player/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/battery-storage/tests",
