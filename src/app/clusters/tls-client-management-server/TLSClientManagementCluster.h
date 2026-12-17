@@ -65,6 +65,12 @@ public:
 
     EndpointId GetEndpointId() const { return mPath.mEndpointId; }
 
+    /// Returns the active DataModel::Provider while the cluster is started, or nullptr otherwise.
+    DataModel::Provider * GetDataModelProvider() const
+    {
+        return DefaultServerCluster::mContext != nullptr ? &DefaultServerCluster::mContext->provider : nullptr;
+    }
+
     /// Reports a change to the ProvisionedEndpoints attribute that was not made through this cluster's commands.
     void NotifyProvisionedEndpointsChanged();
 
@@ -128,6 +134,9 @@ public:
     virtual ~TLSClientManagementDelegate() = default;
 
     virtual CHIP_ERROR Init(PersistentStorageDelegate & storage) = 0;
+
+    /// Releases storage references acquired in Init(). Called during cluster shutdown.
+    virtual void Finish() {}
 
     /**
      * @brief Executes callback for each TLSEndpointStruct matching (matterEndpoint, fabric). The endpoint passed to

@@ -19,6 +19,7 @@
 #include <AppMainLoop.h>
 #include <DeviceFactoryPlatformOverride.h>
 #include <DeviceInstances.h>
+#include <PlatformOptions.h>
 #include <LinuxCommissionableDataProvider.h>
 #include <PosixAudioManager.h>
 #include <PosixDeviceFactory.h>
@@ -141,7 +142,8 @@ void RunApplication(AppMainLoopImplementation * mainLoop = nullptr)
     initParams.testEventTriggerDelegate = &sTestEventTriggerDelegate;
 
     RegisterDeviceFactoryOverrides(PosixDeviceFactory::GetInstance(), gTimerDelegate, Server::GetInstance().GetFabricTable(),
-                                   initParams.persistentStorageDelegate, gAudioManager);
+                                   *Server::GetInstance().GetCASESessionManager(), initParams.persistentStorageDelegate,
+                                   gAudioManager);
 
 #if CHIP_CONFIG_ENABLE_GROUPCAST
     // TODO(#72056): Once groupcast is enabled by default, this should not be dependent on the app argument.
@@ -208,6 +210,8 @@ void RunApplication(AppMainLoopImplementation * mainLoop = nullptr)
 #if CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
             .termsAndConditionsProvider = TermsAndConditionsManager::GetInstance(),
 #endif // CHIP_CONFIG_TERMS_AND_CONDITIONS_REQUIRED
+            .caseSessionManager     = *Server::GetInstance().GetCASESessionManager(),
+            .interactionModelEngine = *InteractionModelEngine::GetInstance(),
     });
 
     SuccessOrDie(devices.Startup(AppOptions::GetDeviceTypeEntries()));
@@ -438,8 +442,16 @@ CHIP_ERROR Initialize(int argc, char * argv[])
     ReturnErrorOnFailure(Platform::MemoryInit());
 
     static HelpOptions sHelpOptions(argv[0], "Usage: all-devices-app [options]", "1.0");
-    static OptionSet * sAppOptionSets[] = { AppOptions::GetOptions(), &sHelpOptions, nullptr };
-    if (!ArgParser::ParseArgs(argv[0], argc, argv, sAppOptionSets))
+    OptionSet * appOptionSets[4]    = {};
+    size_t optionSetCount           = 0;
+    appOptionSets[optionSetCount++] = AppOptions::GetOptions();
+    if (OptionSet * platformOptions = GetPlatformOptions(); platformOptions != nullptr)
+    {
+        appOptionSets[optionSetCount++] = platformOptions;
+    }
+    appOptionSets[optionSetCount++] = &sHelpOptions;
+    appOptionSets[optionSetCount]   = nullptr;
+    if (!ArgParser::ParseArgs(argv[0], argc, argv, appOptionSets))
     {
         return CHIP_ERROR_INVALID_ARGUMENT;
     }

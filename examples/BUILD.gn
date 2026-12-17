@@ -29,6 +29,7 @@ if (chip_build_tests) {
     if (chip_device_platform == "linux" && current_os == "linux") {
       tests += [
         "${chip_root}/examples/all-devices-app/all-devices-common/providers/tests",
+        "${chip_root}/examples/all-devices-app/posix/linux/camera/tests",
         "${chip_root}/examples/evse-app/evse-common/tests",
         "${chip_root}/examples/evse-app/evse-common/tests:tests-delegate",
         "${chip_root}/examples/jf-admin-app/jfa-common/tests",
@@ -41,10 +42,12 @@ if (chip_build_tests) {
       "${chip_root}/examples/all-devices-app/posix/named_pipe/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/binding-handler/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/api/allocator/tests",
+      "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/air-quality-sensor/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/basic-video-player/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/battery-storage/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/bridged-node/tests",
+      "${chip_root}/examples/all-devices-app/all-devices-common/device/types/camera/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/closure-controller/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/color-dimmer-switch/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/cooktop/tests",
@@ -62,6 +65,7 @@ if (chip_build_tests) {
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/on-off-sensor/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/pressure-sensor/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/robotic-vacuum-cleaner/tests",
+      "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/smoke-co-alarm/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/solar-power/tests",
       "${chip_root}/examples/all-devices-app/all-devices-common/device/types/temperature-sensor/tests",

@@ -293,6 +293,30 @@ foreach(_key
     endif()
 endforeach()
 
+# Opt-in devices remain OFF by default on embedded targets even when
+# ALL_DEVICES_ENABLED_DEVICES is empty, unless explicitly requested.
+foreach(_key
+        # keep-sorted: start
+        camera
+        snapshot-camera
+        # keep-sorted: end
+    )
+    string(REPLACE "-" "_" _suffix "${_key}")
+    string(TOUPPER "${_suffix}" _suffix)
+    set("ALL_DEVICES_ENABLE_${_suffix}" 0)
+endforeach()
+
+# Platforms may list opt-in device keys in ALL_DEVICES_DEFAULT_OPT_IN_DEVICES to
+# include them in the default (all-devices) build while still honoring an explicit
+# ALL_DEVICES_ENABLED_DEVICES filter.
+if(_all_devices_all AND ALL_DEVICES_DEFAULT_OPT_IN_DEVICES)
+    foreach(_device ${ALL_DEVICES_DEFAULT_OPT_IN_DEVICES})
+        string(REPLACE "-" "_" _suffix "${_device}")
+        string(TOUPPER "${_suffix}" _suffix)
+        set("ALL_DEVICES_ENABLE_${_suffix}" 1)
+    endforeach()
+endif()
+
 if(NOT _all_devices_all)
     foreach(_device ${ALL_DEVICES_ENABLED_DEVICES})
         string(REPLACE "-" "_" _suffix "${_device}")
@@ -341,6 +365,36 @@ set(ALL_DEVICES_CLUSTER_SOURCES
     "${CHIP_ROOT}/src/app/clusters/bindings/binding-table.cpp"
     "${CHIP_ROOT}/src/app/clusters/bindings/PendingNotificationMap.cpp"
 )
+
+# Opt-in camera device and SDK default-delegate sources are compiled only when enabled.
+if(ALL_DEVICES_ENABLE_CAMERA OR ALL_DEVICES_ENABLE_SNAPSHOT_CAMERA)
+    list(APPEND ALL_DEVICES_DEVICE_SOURCES
+        "${ALL_DEVICES_COMMON_DIR}/device/capabilities/camera-av-stream-management/impl/LoggingCameraMediaController.cpp"
+        "${ALL_DEVICES_COMMON_DIR}/device/capabilities/camera-av-stream-management/impl/TestPatternJpeg.cpp"
+    )
+    list(APPEND ALL_DEVICES_CLUSTER_SOURCES
+        "${CHIP_ROOT}/src/app/clusters/camera-av-stream-management-server/DefaultCameraAVStreamManagementDelegate.cpp"
+    )
+endif()
+
+if(ALL_DEVICES_ENABLE_CAMERA)
+    list(APPEND ALL_DEVICES_DEVICE_SOURCES
+        "${ALL_DEVICES_COMMON_DIR}/device/types/camera/Camera.cpp"
+        "${ALL_DEVICES_COMMON_DIR}/device/types/camera/impl/LoggingCamera.cpp"
+        "${ALL_DEVICES_COMMON_DIR}/device/types/camera/impl/SimulatedPeerConnection.cpp"
+    )
+    list(APPEND ALL_DEVICES_CLUSTER_SOURCES
+        "${CHIP_ROOT}/src/app/clusters/webrtc-transport-provider-server/DefaultWebRTCTransportProviderDelegate.cpp"
+        "${CHIP_ROOT}/src/app/webrtc/WebRTCTransportRequestorClient.cpp"
+    )
+endif()
+
+if(ALL_DEVICES_ENABLE_SNAPSHOT_CAMERA)
+    list(APPEND ALL_DEVICES_DEVICE_SOURCES
+        "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/SnapshotCamera.cpp"
+        "${ALL_DEVICES_COMMON_DIR}/device/types/snapshot-camera/impl/LoggingSnapshotCamera.cpp"
+    )
+endif()
 
 # No extra include directories beyond ALL_DEVICES_COMMON_DIR (for <device/...> paths).
 set(ALL_DEVICES_EXTRA_INCLUDE_DIRS)

@@ -202,6 +202,7 @@ CHIP_ERROR AppTask::InitRootNode(chip::CommonCaseDeviceServerInitParams & params
         .testEventTriggerDelegate = *params.testEventTriggerDelegate,
         .identifyDelegate         = mDefaultIdentifyDelegate,
         .deviceInfoProvider       = mDeviceInfoProvider,
+        .caseSessionManager       = *server.GetCASESessionManager(),
     });
     return CHIP_NO_ERROR;
 }

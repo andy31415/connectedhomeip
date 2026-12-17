@@ -17,7 +17,9 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 #include <device/types/root-node/RootNode.h>
@@ -29,17 +31,50 @@
 namespace chip {
 namespace app {
 
+namespace detail {
+
+template <typename Feature, typename = void>
+struct FeatureEnabledTraits
+{
+    static bool IsEnabled(const Feature &) { return true; }
+};
+
+template <typename Feature>
+struct FeatureEnabledTraits<Feature, std::void_t<decltype(std::declval<const Feature &>().IsEnabled())>>
+{
+    static bool IsEnabled(const Feature & feature) { return feature.IsEnabled(); }
+};
+
+template <typename Feature, typename = void>
+struct FeatureExtraClientClustersTraits
+{
+    static Span<const ClusterId> Get(const Feature &)
+    {
+        return Span<const ClusterId>(Feature::kExtraClientClusters.data(), Feature::kExtraClientClusters.size());
+    }
+};
+
+template <typename Feature>
+struct FeatureExtraClientClustersTraits<Feature, std::void_t<decltype(std::declval<const Feature &>().ExtraClientClusters())>>
+{
+    static Span<const ClusterId> Get(const Feature & feature) { return feature.ExtraClientClusters(); }
+};
+
+} // namespace detail
+
 /// Root Node endpoint with a compile-time-selectable set of optional features.
 ///
 /// Each `Feature` type must satisfy the policy contract described in
-/// `RootNodeFeatures.h`. The set of features is fixed at instantiation, and
-/// the extra device types / client clusters they contribute are aggregated at
-/// compile time so no runtime allocation is needed.
+/// `RootNodeFeatures.h`. Capacity for extra device types and client clusters is
+/// bounded at compile time so no heap allocation is needed, while features that
+/// expose `IsEnabled()` or `ExtraClientClusters()` only advertise their entries
+/// when enabled at runtime.
 ///
 /// Feature registration runs in declaration order after the base clusters have
 /// been registered but before the endpoint is added to the provider, so
 /// AddCluster never targets an already-registered endpoint. Unregistration
-/// runs in reverse.
+/// removes the endpoint/descriptor first, then unregisters features in reverse
+/// declaration order, and finally tears down the base root clusters.
 ///
 /// Example:
 /// @code
@@ -51,9 +86,10 @@ class RootNodeWith : public RootNode
 {
 public:
     RootNodeWith(const Context & context, const typename Features::Context &... featureContexts) :
-        RootNode(context, Span<const DataModel::DeviceTypeEntry>(kDeviceTypesStorage.data(), kDeviceTypesStorage.size())),
-        mFeatures(Features(featureContexts)...)
-    {}
+        RootNode(context), mFeatures(featureContexts...)
+    {
+        BuildEndpointMetadata(std::index_sequence_for<Features...>{});
+    }
     ~RootNodeWith() override = default;
 
     template <typename Feature>
@@ -82,25 +118,45 @@ public:
 
     CHIP_ERROR ClientClusters(ReadOnlyBufferBuilder<ClusterId> & out) const override
     {
-        if constexpr (kClientClustersStorage.size() == 0)
+        if (mClientClustersCount == 0)
         {
             return CHIP_NO_ERROR;
         }
-        else
-        {
-            return out.ReferenceExisting(Span<const ClusterId>(kClientClustersStorage.data(), kClientClustersStorage.size()));
-        }
+        return out.ReferenceExisting(Span<const ClusterId>(mClientClustersStorage.data(), mClientClustersCount));
     }
 
 private:
-    /// Composite device-type list: the root-node entry followed by each
-    /// feature's extra device types, in declaration order.
-    static constexpr auto kDeviceTypesStorage = aggregate::ConcatArrays(
-        std::array<DataModel::DeviceTypeEntry, 1>{ Device::Type::kRootNode }, Features::kExtraDeviceTypes...);
+    static constexpr std::size_t kMaxDeviceTypes    = (1u + ... + Features::kExtraDeviceTypes.size());
+    static constexpr std::size_t kMaxClientClusters = (0u + ... + Features::kExtraClientClusters.size());
 
-    /// Composite client-cluster list contributed by features.
-    static constexpr auto kClientClustersStorage =
-        aggregate::ConcatArrays(std::array<ClusterId, 0>{}, Features::kExtraClientClusters...);
+    template <std::size_t... I>
+    void BuildEndpointMetadata(std::index_sequence<I...>)
+    {
+        mDeviceTypesStorage[0] = Device::Type::kRootNode;
+        mDeviceTypesCount      = 1;
+        mClientClustersCount   = 0;
+
+        auto appendForFeature = [&](const auto & feature) {
+            using FeatureType = std::decay_t<decltype(feature)>;
+            if (!detail::FeatureEnabledTraits<FeatureType>::IsEnabled(feature))
+            {
+                return;
+            }
+            for (const auto & dt : FeatureType::kExtraDeviceTypes)
+            {
+                VerifyOrDie(mDeviceTypesCount < kMaxDeviceTypes);
+                mDeviceTypesStorage[mDeviceTypesCount++] = dt;
+            }
+            for (const ClusterId cid : detail::FeatureExtraClientClustersTraits<FeatureType>::Get(feature))
+            {
+                VerifyOrDie(mClientClustersCount < kMaxClientClusters);
+                mClientClustersStorage[mClientClustersCount++] = cid;
+            }
+        };
+        (appendForFeature(std::get<I>(mFeatures)), ...);
+
+        mDeviceTypes = Span<const DataModel::DeviceTypeEntry>(mDeviceTypesStorage.data(), mDeviceTypesCount);
+    }
 
     template <std::size_t... I>
     CHIP_ERROR RegisterFeaturesImpl(EndpointId endpoint, CodeDrivenDataModelProvider & provider, std::index_sequence<I...>)
@@ -130,6 +186,10 @@ private:
     }
 
     std::tuple<Features...> mFeatures;
+    std::array<DataModel::DeviceTypeEntry, kMaxDeviceTypes> mDeviceTypesStorage{};
+    std::size_t mDeviceTypesCount = 0;
+    std::array<ClusterId, kMaxClientClusters> mClientClustersStorage{};
+    std::size_t mClientClustersCount = 0;
 };
 
 } // namespace app

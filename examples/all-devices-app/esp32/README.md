@@ -195,6 +195,20 @@ amplifier's maximum gain the output sits; each 6 dB halves the amplitude.
 sound is already playing — the overlapping request is refused rather than queued
 or mixed.
 
+## Camera (M5Stack CoreS3)
+
+The M5Stack CoreS3 includes an onboard GC0308 camera sensor and can run as a
+Matter Camera device (`camera`) using software H.264/JPEG encoding and WebRTC
+(`esp_peer`). Camera support is opt-in via a layered sdkconfig defaults overlay
+so baseline CoreS3 builds keep their default Wi-Fi/LVGL RAM profile:
+
+```
+idf.py -DSDKCONFIG_DEFAULTS="sdkconfig_m5stack_cores3.defaults;sdkconfig_m5stack_cores3_camera.defaults" build
+```
+
+Then select the camera device type via the Matter shell (`devtype set camera`)
+or the touchscreen device picker.
+
 ## Changing Device Type (Factory Reset)
 
 To change the device type after it has been set, you need to perform a factory
