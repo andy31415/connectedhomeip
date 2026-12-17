@@ -33,9 +33,11 @@ source_set("darwin") {
     "../include/AppRootNode.h",
     "../include/AppRootNodeFeatureContexts.h",
     "../include/BleInit.h",
+    "../include/PlatformOptions.h",
     "../include/TermHandling.h",
     "AppRootNode.cpp",
     "BleInit.cpp",
+    "PlatformOptions.cpp",
     "TermHandling.cpp",
   ]
 
@@ -54,9 +56,27 @@ source_set("darwin") {
     "${chip_root}/zzz_generated/app-common/devices",
   ]
 
-  # Public because DeviceInstances.h includes AppRootNode.h.
+  # Public because DeviceInstances.h includes AppRootNode.h and main.cpp includes PlatformOptions.h.
   public_deps = [
     "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node",
+    "${chip_root}/src/lib/support",
+    "${chip_root}/src/lib/support:arg_parser",
+  ]
+
+  public_configs = [ ":includes" ]
+}
+
+source_set("camera-overrides") {
+  sources = [
+    "../include/PlatformCameraOverrides.h",
+    "CameraOverrides_Disabled.cpp",
+  ]
+
+  public_deps = [
+    "..:device-instances",
+    "${chip_root}/src/app",
+    "${chip_root}/src/credentials",
+    "${chip_root}/src/lib/support",
   ]
 
   public_configs = [ ":includes" ]

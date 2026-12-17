@@ -59,9 +59,10 @@ source_set("linux") {
     "${chip_root}/zzz_generated/app-common/devices",
   ]
 
-  # Public because DeviceInstances.h includes AppRootNode.h.
+  # Public because DeviceInstances.h includes AppRootNode.h and main.cpp includes PlatformOptions.h.
   public_deps = [
     "${chip_root}/examples/all-devices-app/all-devices-common/device/types/root-node",
+    "camera:options",
   ]
 
   public_configs = [ ":includes" ]
@@ -106,4 +107,8 @@ source_set("commissioning-proxy-override") {
   }
 
   public_configs = [ ":includes" ]
+}
+
+group("camera-overrides") {
+  public_deps = [ "camera:overrides" ]
 }

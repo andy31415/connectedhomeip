@@ -1,0 +1,212 @@
+# Copyright (c) 2026 Project CHIP Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import("//build_overrides/build.gni")
+import("//build_overrides/chip.gni")
+import(
+    "${chip_root}/examples/all-devices-app/all-devices-common/device-factory/enabled_devices.gni")
+import("camera.gni")
+
+_has_libdatachannel = linux_camera_has_libdatachannel
+
+_enable_linux_camera =
+    all_devices_enabled_devices == [] ||
+    filter_include(all_devices_enabled_devices, [ "camera" ]) != []
+_enable_linux_snapshot_camera =
+    all_devices_enabled_devices == [] ||
+    filter_include(all_devices_enabled_devices, [ "snapshot-camera" ]) != []
+
+config("camera_config") {
+  include_dirs = [ "." ]
+}
+
+source_set("options-header") {
+  sources = [
+    "../../include/PlatformOptions.h",
+    "LinuxCameraOptions.h",
+  ]
+
+  public_deps = [ "${chip_root}/src/lib/support:arg_parser" ]
+
+  public_configs = [
+    ":camera_config",
+    "..:includes",
+  ]
+}
+
+source_set("options-full") {
+  sources = [
+    "LinuxCameraOptionsCore.cpp",
+    "LinuxCameraOptionsCore.h",
+    "LinuxCameraOptions_Full.cpp",
+    "LinuxCameraSourcePolicy_Simulated.cpp",
+  ]
+
+  public_deps = [
+    ":options-header",
+    "${chip_root}/src/lib/support",
+  ]
+}
+
+source_set("options") {
+  public_deps = [
+    ":options-header",
+    "${chip_root}/src/lib/support",
+  ]
+
+  if (_enable_linux_camera) {
+    public_deps += [ ":options-full" ]
+  } else if (_enable_linux_snapshot_camera) {
+    sources = [
+      "LinuxCameraOptionsCore.cpp",
+      "LinuxCameraOptionsCore.h",
+      "LinuxCameraOptions_SnapshotOnly.cpp",
+      "LinuxCameraSourcePolicy_Simulated.cpp",
+    ]
+  } else {
+    sources = [ "LinuxCameraOptions_Disabled.cpp" ]
+  }
+}
+
+if (_has_libdatachannel) {
+  source_set("libdatachannel-peer") {
+    sources = [
+      "LibDataChannelPeerConnection.cpp",
+      "LibDataChannelPeerConnection.h",
+    ]
+
+    # libdatachannel throws std::exception on invalid SDP/ICE input from remote peers.
+    configs -= [ "${build_root}/config/compiler:exceptions_default" ]
+    configs += [ "${build_root}/config/compiler:exceptions" ]
+
+    include_dirs = [ "${chip_root}/third_party/libdatachannel/repo/include" ]
+
+    public_deps = [
+      "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:media-frame-source",
+      "${chip_root}/src/app/webrtc:peer-connection",
+    ]
+
+    deps = [
+      "${chip_root}/src/lib/support",
+      "${chip_root}/src/platform",
+      "${chip_root}/src/protocols/interaction_model",
+      "${chip_root}/third_party/libdatachannel:libdatachannel",
+    ]
+
+    public_configs = [ ":camera_config" ]
+  }
+}
+
+source_set("media-controller") {
+  sources = [
+    "LinuxCameraMediaController.h",
+    "LinuxCameraMediaController_Simulated.cpp",
+  ]
+
+  public_deps = [
+    ":options-header",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:media-frame-source",
+  ]
+
+  deps = [
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:simulated-av",
+  ]
+
+  public_configs = [ ":camera_config" ]
+}
+
+source_set("snapshot-camera") {
+  sources = [
+    "LinuxSnapshotCamera.cpp",
+    "LinuxSnapshotCamera.h",
+  ]
+
+  public_deps = [
+    ":media-controller",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/types/snapshot-camera",
+  ]
+
+  public_configs = [ ":camera_config" ]
+}
+
+source_set("camera") {
+  sources = [
+    "LinuxCamera.cpp",
+    "LinuxCamera.h",
+  ]
+
+  public_deps = [
+    ":media-controller",
+    "${chip_root}/examples/all-devices-app/all-devices-common/device/types/camera",
+    "${chip_root}/src/app/webrtc:peer-connection",
+    "${chip_root}/src/credentials",
+    "${chip_root}/src/lib/support:timer-delegate",
+  ]
+
+  deps = []
+
+  if (_has_libdatachannel) {
+    sources += [ "LinuxPeerConnectionFactory_LibDataChannel.cpp" ]
+    deps += [ ":libdatachannel-peer" ]
+  } else {
+    sources += [ "LinuxPeerConnectionFactory_Simulated.cpp" ]
+    deps += [
+      "${chip_root}/examples/all-devices-app/all-devices-common/device/types/camera:logging",
+    ]
+  }
+
+  public_configs = [ ":camera_config" ]
+}
+
+source_set("overrides") {
+  sources = [
+    "../../include/PlatformCameraOverrides.h",
+    "LinuxCameraOverrides.cpp",
+    "LinuxCameraRegistration.h",
+  ]
+
+  public_deps = [
+    "../..:device-instances",
+    "${chip_root}/src/app",
+    "${chip_root}/src/credentials",
+    "${chip_root}/src/lib/support",
+  ]
+
+  deps = []
+
+  if (_enable_linux_camera) {
+    sources += [ "LinuxCameraRegistration_Enabled.cpp" ]
+    deps += [
+      ":camera",
+      ":options",
+    ]
+  } else {
+    sources += [ "LinuxCameraRegistration_Disabled.cpp" ]
+  }
+
+  if (_enable_linux_snapshot_camera) {
+    sources += [ "LinuxSnapshotCameraRegistration_Enabled.cpp" ]
+    deps += [
+      ":options",
+      ":snapshot-camera",
+    ]
+  } else {
+    sources += [ "LinuxSnapshotCameraRegistration_Disabled.cpp" ]
+  }
+
+  public_configs = [
+    ":camera_config",
+    "..:includes",
+  ]
+}

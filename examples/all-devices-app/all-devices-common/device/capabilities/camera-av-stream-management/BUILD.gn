@@ -90,3 +90,23 @@ source_set("logging") {
     "${chip_root}/examples/all-devices-app/all-devices-common/device:includes",
   ]
 }
+
+source_set("simulated-av") {
+  sources = [
+    "impl/SimulatedAvClips.cpp",
+    "impl/SimulatedAvClips.h",
+    "impl/SimulatedAvMediaController.cpp",
+    "impl/SimulatedAvMediaController.h",
+  ]
+
+  public_deps = [ ":media-frame-source" ]
+
+  deps = [
+    ":test-pattern-jpeg",
+    "${chip_root}/src/lib/support",
+  ]
+
+  public_configs = [
+    "${chip_root}/examples/all-devices-app/all-devices-common/device:includes",
+  ]
+}

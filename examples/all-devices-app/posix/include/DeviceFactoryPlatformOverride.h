@@ -16,10 +16,12 @@
  */
 #pragma once
 
+#include <app/CASESessionManager.h>
 #include <credentials/FabricTable.h>
 #include <lib/core/CHIPPersistentStorageDelegate.h>
 #include <lib/support/TimerDelegate.h>
 
+#include <PlatformCameraOverrides.h>
 #include <PlatformCommissioningProxyOverride.h>
 #include <PosixAudioManager.h>
 #include <PosixChime.h>
@@ -31,9 +33,11 @@ namespace chip {
 namespace app {
 
 inline void RegisterDeviceFactoryOverrides(PosixDeviceFactory & factory, TimerDelegate & timerDelegate, FabricTable & fabricTable,
-                                           PersistentStorageDelegate * storageDelegate, PosixAudioManager & audioManager)
+                                           CASESessionManager & caseSessionManager, PersistentStorageDelegate * storageDelegate,
+                                           PosixAudioManager & audioManager)
 {
     RegisterCommissioningProxyOverride(factory, timerDelegate, fabricTable);
+    RegisterPlatformCameraOverrides(factory, timerDelegate, fabricTable, caseSessionManager);
 
     if constexpr (ALL_DEVICES_ENABLE_SPEAKER)
     {

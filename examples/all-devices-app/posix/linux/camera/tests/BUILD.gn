@@ -1,0 +1,105 @@
+# Copyright (c) 2026 Project CHIP Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import("//build_overrides/build.gni")
+import("//build_overrides/chip.gni")
+import("//build_overrides/pigweed.gni")
+import("${chip_root}/build/chip/chip_test_group.gni")
+import("${chip_root}/build/chip/chip_test_suite.gni")
+import("${chip_root}/build/chip/tests.gni")
+import("../camera.gni")
+
+_has_libdatachannel = linux_camera_has_libdatachannel
+
+if (chip_build_tests) {
+  chip_test_suite("camera-tests") {
+    output_name = "TestLinuxCamera"
+
+    sources = [ "CameraTestHelpers.h" ]
+
+    test_sources = [
+      "TestLinuxCamera.cpp",
+      "TestLinuxCameraOptions.cpp",
+    ]
+
+    cflags = [ "-Wconversion" ]
+
+    public_deps = [
+      "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:simulated-av",
+      "${chip_root}/examples/all-devices-app/posix/linux/camera",
+      "${chip_root}/examples/all-devices-app/posix/linux/camera:options-full",
+      "${chip_root}/examples/all-devices-app/posix/linux/camera:snapshot-camera",
+      "${chip_root}/src/app/server-cluster/testing",
+      "${chip_root}/src/data-model-providers/codedriven",
+      "${chip_root}/src/lib/support:testing",
+      "${chip_root}/src/lib/support:timer-delegate-mock",
+      "${chip_root}/src/platform",
+    ]
+  }
+
+  if (_has_libdatachannel) {
+    source_set("webrtc-loopback-helper") {
+      sources = [
+        "WebRtcLoopbackTestHelper.cpp",
+        "WebRtcLoopbackTestHelper.h",
+      ]
+
+      # Direct rtc::PeerConnection loopback uses libdatachannel's C++ API which throws std::exception.
+      configs -= [ "${build_root}/config/compiler:exceptions_default" ]
+      configs += [ "${build_root}/config/compiler:exceptions" ]
+
+      cflags = [ "-Wconversion" ]
+      include_dirs = [ "${chip_root}/third_party/libdatachannel/repo/include" ]
+
+      public_deps = [
+        "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:media-frame-source",
+        "${chip_root}/src/lib/core",
+      ]
+
+      deps = [
+        dir_pw_unit_test,
+        "${chip_root}/examples/all-devices-app/posix/linux/camera:libdatachannel-peer",
+        "${chip_root}/src/lib/support:testing",
+        "${chip_root}/src/lib/support/tests:pw-test-macros",
+        "${chip_root}/src/platform",
+        "${chip_root}/third_party/libdatachannel:libdatachannel",
+      ]
+    }
+
+    chip_test_suite("libdatachannel-tests") {
+      output_name = "TestLibDataChannelPeerConnection"
+
+      sources = [ "CameraTestHelpers.h" ]
+
+      test_sources = [ "TestLibDataChannelPeerConnection.cpp" ]
+
+      cflags = [ "-Wconversion" ]
+
+      public_deps = [
+        ":webrtc-loopback-helper",
+        "${chip_root}/examples/all-devices-app/all-devices-common/device/capabilities/camera-av-stream-management:simulated-av",
+        "${chip_root}/examples/all-devices-app/posix/linux/camera:libdatachannel-peer",
+        "${chip_root}/src/lib/support:testing",
+        "${chip_root}/src/platform",
+      ]
+    }
+  }
+
+  chip_test_group("tests") {
+    tests = [ ":camera-tests" ]
+    if (_has_libdatachannel) {
+      tests += [ ":libdatachannel-tests" ]
+    }
+  }
+}

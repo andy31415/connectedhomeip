@@ -192,11 +192,13 @@ executable("all-devices-app") {
   if (chip_device_platform == "darwin") {
     deps += [
       "darwin",
+      "darwin:camera-overrides",
       "darwin:commissioning-proxy-override",
     ]
   } else {
     deps += [
       "linux",
+      "linux:camera-overrides",
       "linux:commissioning-proxy-override",
     ]
   }
